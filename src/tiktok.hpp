@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -69,7 +70,10 @@ public:
 	// Same request, raw body back (for protobuf endpoints). Throws on network
 	// errors and non-2xx answers.
 	QByteArray requestRaw(const char *method, const QString &path, const Params &params = {},
-			      const Params *form = nullptr, const QString &base = {}, bool common = true);
+			      const Params *form = nullptr, const QString &base = {}, bool common = true,
+			      const QJsonObject *json = nullptr);
+	// POST with a JSON body, the way LIVE Studio sends chat and moderation.
+	QJsonObject postJson(const QString &path, const QJsonObject &body);
 
 	Account accountInfo();
 	// Picks the regional host that accepts this session. Returns create_info.
@@ -79,9 +83,31 @@ public:
 	QJsonObject studioPermission();
 	Room createRoom(const QString &title, const QString &topicId, bool vertical);
 	int ping(int status, const Room &room);
-	// Posts a comment in a LIVE room as the logged-in account. Throws
-	// ApiError (with statusCode) when TikTok refuses it.
+
+private:
+	void check(const QJsonObject &body);
+	std::mutex selfMu_;
+	QString selfId_;
+
+public:
+	// Chat and moderation in our own LIVE room (roomId = Room::roomId), as
+	// LIVE Studio sends them. Each throws ApiError (with statusCode) when
+	// TikTok refuses. TikTok gives hosts no way to delete a comment.
 	void sendChat(const QString &roomId, const QString &text);
+	// seconds: 5, 30, 60, 300 in the official app; 0 = for the rest of the LIVE.
+	void mute(const QString &roomId, const QString &userId, int seconds);
+	void unmute(const QString &roomId, const QString &userId);
+	// Blocks the viewer from this LIVE (LIVE Studio calls it kick).
+	void block(const QString &roomId, const QString &userId);
+	void unblock(const QString &roomId, const QString &userId);
+	void setModerator(const QString &roomId, const QString &userId, bool on);
+	// Our own user id (asked once, then cached until forgetSelf()).
+	QString selfId();
+	void forgetSelf()
+	{
+		std::lock_guard lk(selfMu_);
+		selfId_.clear();
+	}
 };
 
 void setQuietThisThread(bool quiet);

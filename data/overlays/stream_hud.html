@@ -2,145 +2,144 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Sharp Broadcast Streamer HUD & Alerts</title>
+<title>Stream Alerts & Minimal Goal</title>
 <style>
-  * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0 !important; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 1920px; height: 1080px; overflow: hidden;
     background: transparent;
-    font-family: 'Inter', 'Noto Sans', 'DejaVu Sans', system-ui, sans-serif;
+    font-family: 'Inter', 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
     color: #f8fafc;
     -webkit-font-smoothing: antialiased;
   }
 
-  /* Sharp-cornered solid broadcast alert banner (top-center, zero gradients) */
+  /* Minimalist floating alert toast (top-center, invisible when idle) */
   #alert-wrap {
-    position: absolute; top: 30px; left: 50%;
-    transform: translateX(-50%) translateY(-110px);
+    position: absolute; top: 28px; left: 50%;
+    transform: translateX(-50%) translateY(-24px) scale(0.97);
     opacity: 0; pointer-events: none;
-    transition: transform .26s cubic-bezier(.16,1,.3,1), opacity .22s ease;
+    transition: transform 0.34s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.26s ease;
   }
-  #alert-wrap.show { transform: translateX(-50%) translateY(0); opacity: 1; }
-  .alert-box {
-    display: flex; align-items: stretch;
-    background: #0d1017;
-    border: 1px solid #2b3140;
-    border-left: 5px solid var(--acc, #9146ff);
-    min-width: 420px;
+  #alert-wrap.show {
+    transform: translateX(-50%) translateY(0) scale(1);
+    opacity: 1;
   }
-  .alert-tag {
-    display: flex; align-items: center;
-    padding: 12px 16px;
-    background: var(--acc, #9146ff);
-    color: #ffffff;
-    font-size: 11px; font-weight: 800; letter-spacing: 1.8px; text-transform: uppercase;
+  .alert-pill {
+    display: inline-flex; align-items: center; gap: 14px;
+    padding: 12px 22px 12px 16px;
+    background: rgba(14, 15, 19, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 999px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  }
+  .alert-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--acc, #a855f7);
+    box-shadow: 0 0 12px var(--acc, #a855f7);
+    flex-shrink: 0;
+  }
+  .alert-text {
+    display: flex; align-items: baseline; gap: 10px;
     white-space: nowrap;
   }
-  .alert-body {
-    padding: 10px 20px;
-    display: flex; flex-direction: column; justify-content: center; gap: 2px;
+  .alert-name {
+    font-size: 16px; font-weight: 600; letter-spacing: -0.01em;
+    color: #ffffff;
   }
-  .alert-name { font-size: 20px; font-weight: 800; color: #ffffff; }
-  .alert-sub  { font-size: 12px; color: #94a3b8; letter-spacing: .5px; text-transform: uppercase; font-weight: 600; }
-
-  /* Sharp-cornered segmented broadcast bar (bottom-left, zero gradients) */
-  #hud-bar {
-    position: absolute; left: 28px; bottom: 24px;
-    display: flex; align-items: stretch;
-    background: #0c0e14;
-    border: 1px solid #2a2f3d;
+  .alert-sub {
+    font-size: 14px; font-weight: 400;
+    color: rgba(255, 255, 255, 0.68);
   }
-  .seg {
-    display: flex; align-items: center; gap: 10px;
-    padding: 9px 14px;
-    border-right: 1px solid #232836;
+
+  /* Quiet, low-profile goal pill (bottom-left, only shown when a goal is active) */
+  #goal-wrap {
+    position: absolute; left: 32px; bottom: 26px;
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.4s ease;
   }
-  .seg:last-child { border-right: none; }
-
-  .live-seg {
-    background: #dc2626; color: #ffffff;
-    font-size: 11px; font-weight: 800; letter-spacing: 1.8px;
-    padding: 9px 13px;
+  #goal-wrap.active { opacity: 1; }
+  .goal-pill {
+    display: flex; flex-direction: column; gap: 6px;
+    min-width: 196px;
+    padding: 10px 14px;
+    background: rgba(14, 15, 19, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
   }
-  .plats { display: flex; gap: 10px; font-size: 11px; font-weight: 800; letter-spacing: 1.2px; }
-  .plat { display: flex; align-items: center; gap: 6px; color: #e2e8f0; }
-  .sq { width: 7px; height: 7px; display: inline-block; }
-  .sq.tw { background: #9146ff; }
-  .sq.yt { background: #e53935; }
-  .sq.tt { background: #00e5df; }
-
-  .stat { display: flex; flex-direction: column; gap: 1px; }
-  .lbl { font-size: 9px; font-weight: 800; letter-spacing: 1.4px; text-transform: uppercase; color: #64748b; }
-  .val { font-size: 13px; font-weight: 700; color: #f8fafc; }
-
-  .goal-box { display: flex; flex-direction: column; gap: 5px; min-width: 145px; }
-  .goal-top { display: flex; justify-content: space-between; font-size: 10px; font-weight: 800; letter-spacing: 1.2px; color: #cbd5e1; }
-  .goal-track { width: 100%; height: 5px; background: #232836; }
-  .goal-fill  { height: 100%; width: 0%; background: #e8b85a; transition: width .35s ease; }
+  .goal-top {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 16px;
+    font-size: 12px; font-weight: 500; letter-spacing: 0.01em;
+    color: rgba(255, 255, 255, 0.72);
+  }
+  .goal-nums {
+    font-variant-numeric: tabular-nums;
+    color: #ffffff; font-weight: 600;
+  }
+  .goal-track {
+    width: 100%; height: 3px;
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 999px; overflow: hidden;
+  }
+  .goal-fill {
+    height: 100%; width: 0%;
+    background: #f8fafc;
+    border-radius: 999px;
+    transition: width 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+  }
 </style>
 </head>
 <body>
   <div id="alert-wrap">
-    <div class="alert-box" id="alert-box">
-      <div class="alert-tag" id="alert-tag">TWITCH SUB</div>
-      <div class="alert-body">
-        <div class="alert-name" id="alert-name">nova</div>
-        <div class="alert-sub" id="alert-sub">SUBSCRIBED ON TWITCH</div>
+    <div class="alert-pill" id="alert-pill">
+      <span class="alert-dot"></span>
+      <div class="alert-text">
+        <span class="alert-name" id="alert-name">nova</span>
+        <span class="alert-sub" id="alert-sub">subscribed on Twitch</span>
       </div>
     </div>
   </div>
 
-  <div id="hud-bar">
-    <div class="live-seg">LIVE</div>
-    <div class="seg plats">
-      <span class="plat"><span class="sq tw"></span>TWITCH</span>
-      <span class="plat"><span class="sq yt"></span>YT</span>
-      <span class="plat"><span class="sq tt"></span>TIKTOK</span>
-    </div>
-    <div class="seg">
-      <div class="stat">
-        <span class="lbl">FOLLOW</span>
-        <span class="val" id="latest-follow">—</span>
+  <div id="goal-wrap">
+    <div class="goal-pill">
+      <div class="goal-top">
+        <span id="goal-lbl">Goal</span>
+        <span class="goal-nums" id="goal-txt">0 / 50</span>
       </div>
-    </div>
-    <div class="seg">
-      <div class="stat">
-        <span class="lbl">SUB / GIFT</span>
-        <span class="val" id="latest-sub">—</span>
-      </div>
-    </div>
-    <div class="seg">
-      <div class="goal-box">
-        <div class="goal-top"><span id="goal-lbl">GOAL</span><span id="goal-txt">0 / 50</span></div>
-        <div class="goal-track"><div class="goal-fill" id="goal-fill"></div></div>
-      </div>
+      <div class="goal-track"><div class="goal-fill" id="goal-fill"></div></div>
     </div>
   </div>
 
 <script>
 const wrap = document.getElementById('alert-wrap');
-const box  = document.getElementById('alert-box');
-const tag  = document.getElementById('alert-tag');
+const pill = document.getElementById('alert-pill');
 const nameEl = document.getElementById('alert-name');
-const subEl  = document.getElementById('alert-sub');
-const followEl = document.getElementById('latest-follow');
-const subStatEl = document.getElementById('latest-sub');
+const subEl = document.getElementById('alert-sub');
+const goalWrap = document.getElementById('goal-wrap');
+const goalLbl = document.getElementById('goal-lbl');
 const goalTxt = document.getElementById('goal-txt');
 const goalFill = document.getElementById('goal-fill');
 
-const ACC = { twitch: '#7c3aed', youtube: '#dc2626', tiktok: '#0891b2' };
+const ACC = { twitch: '#a855f7', youtube: '#ef4444', tiktok: '#2dd4bf' };
+const PLAT_NAME = { twitch: 'Twitch', youtube: 'YouTube', tiktok: 'TikTok' };
 let timer = null;
+
+function formatLabel(ev, plat) {
+  if (ev.label) {
+    const clean = String(ev.label).trim();
+    return clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase();
+  }
+  const p = PLAT_NAME[plat] || plat;
+  if (ev.type === 'follow') return `followed on ${p}`;
+  if (ev.type === 'sub') return `subscribed on ${p}`;
+  if (ev.type === 'gift') return `sent a gift on ${p}`;
+  return `joined on ${p}`;
+}
 
 function showAlert(ev) {
   const plat = (ev.platform || 'twitch').toLowerCase();
-  const col = ACC[plat] || '#7c3aed';
-  box.style.setProperty('--acc', col);
-  tag.textContent = (plat === 'youtube' ? 'YOUTUBE' : plat.toUpperCase());
-  nameEl.textContent = ev.user || ev.title || 'New Alert';
-  subEl.textContent = ev.label || 'NEW EVENT';
-
-  if (ev.type === 'follow' && ev.user) followEl.textContent = ev.user;
-  if ((ev.type === 'sub' || ev.type === 'gift') && ev.user) subStatEl.textContent = ev.user;
+  pill.style.setProperty('--acc', ACC[plat] || '#a855f7');
+  nameEl.textContent = ev.user || ev.title || 'Viewer';
+  subEl.textContent = formatLabel(ev, plat);
 
   wrap.classList.add('show');
   clearTimeout(timer);
@@ -148,12 +147,14 @@ function showAlert(ev) {
 }
 
 function updateHud(ev) {
-  if (ev.latest_follow) followEl.textContent = ev.latest_follow;
-  if (ev.latest_sub)    subStatEl.textContent = ev.latest_sub;
-  if (ev.goal_label) document.getElementById('goal-lbl').textContent = ev.goal_label;
+  if (ev.goal_label) {
+    const map = { 'FOLLOW GOAL': 'Followers', 'SUB GOAL': 'Subs' };
+    goalLbl.textContent = map[ev.goal_label] || ev.goal_label;
+  }
   if (typeof ev.goal_cur === 'number' && typeof ev.goal_max === 'number' && ev.goal_max > 0) {
     goalTxt.textContent = `${ev.goal_cur} / ${ev.goal_max}`;
     goalFill.style.width = Math.min(100, Math.round((ev.goal_cur / ev.goal_max) * 100)) + '%';
+    if (ev.goal_cur > 0) goalWrap.classList.add('active');
   }
 }
 

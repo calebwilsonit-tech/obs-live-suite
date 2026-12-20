@@ -22,6 +22,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include <map>
 #include <thread>
 
 namespace {
@@ -232,7 +233,7 @@ ChatDock::ChatDock(QWidget *parent, ChatDockEnv env) : QWidget(parent), env_(std
 	auto *ttTimer = new QTimer(this);
 	ttTimer->setInterval(2000);
 	connect(ttTimer, &QTimer::timeout, this, [this] {
-		const QString room = env_.hud->tiktokRoom();
+		const QString room = env_.tiktokRoom();
 		if (room != lastTtRoom_) {
 			lastTtRoom_ = room;
 			updateTargets();
@@ -395,35 +396,60 @@ void ChatDock::pollCounts()
 void ChatDock::openMenu(const Msg &msg)
 {
 	const Msg m = msg; // the feed may change while the menu is open
-	const bool tw = m.platform == "twitch", yt = m.platform == "youtube";
-	const bool twIn = env_.twitch->loggedIn(), ytIn = env_.youtube->loggedIn();
-	const bool canMod = !m.userId.isEmpty() && ((tw && twIn) || (yt && ytIn));
+	const bool tw = m.platform == "twitch", yt = m.platform == "youtube", tk = m.platform == "tiktok";
+	const bool twIn = env_.twitch->loggedIn(), ytIn = env_.youtube->loggedIn(), tkIn = tiktokReady();
+	const bool canMod = !m.userId.isEmpty() && ((tw && twIn) || (yt && ytIn) || (tk && tkIn));
 
 	QMenu menu(this);
 	auto *title = menu.addAction(QString("%1 (%2)").arg(m.user, tag(m.platform)));
 	title->setEnabled(false);
 	menu.addSeparator();
-	const bool tk = m.platform == "tiktok";
 	QAction *reply = menu.addAction("Reply");
-	reply->setEnabled((tw && twIn) || (yt && ytIn) || (tk && tiktokReady()));
+	reply->setEnabled((tw && twIn) || (yt && ytIn) || (tk && tkIn));
 	QAction *del = menu.addAction("Delete message");
-	del->setEnabled(canMod && !m.deleted && (tw ? !m.id.isEmpty() : !m.text.isEmpty()));
-	QMenu *to = menu.addMenu("Timeout");
+	del->setEnabled(!tk && canMod && !m.deleted && (tw ? !m.id.isEmpty() : !m.text.isEmpty()));
+
+	// TikTok mutes (its own choices, in seconds); Twitch/YouTube time out.
+	struct Duration {
+		const char *label;
+		int secs;
+	};
+	static const Duration timeouts[] = {{"1 minute", 60}, {"10 minutes", 600}, {"1 hour", 3600}, {"1 day", 86400}};
+	static const Duration mutes[] = {{"5 seconds", 5}, {"30 seconds", 30}, {"1 minute", 60}, {"5 minutes", 300},
+					 {"For the rest of this LIVE", 0}};
+	QMenu *to = menu.addMenu(tk ? "Mute" : "Timeout");
 	to->setEnabled(canMod);
-	QAction *t1 = to->addAction("1 minute");
-	QAction *t10 = to->addAction("10 minutes");
-	QAction *t60 = to->addAction("1 hour");
-	QAction *t1d = to->addAction("1 day");
-	QAction *ban = menu.addAction("Ban");
+	std::map<QAction *, int> durations;
+	if (tk)
+		for (const auto &d : mutes)
+			durations[to->addAction(d.label)] = d.secs;
+	else
+		for (const auto &d : timeouts)
+			durations[to->addAction(d.label)] = d.secs;
+	QAction *unmute = nullptr;
+	if (tk) {
+		unmute = menu.addAction("Unmute");
+		unmute->setEnabled(canMod);
+	}
+	QAction *ban = menu.addAction(tk ? "Block from this LIVE" : "Ban");
 	ban->setEnabled(canMod);
-	QAction *unban = menu.addAction("Unban");
+	QAction *unban = menu.addAction(tk ? "Unblock" : "Unban");
 	unban->setEnabled(canMod);
 	QAction *mod = menu.addAction("Make moderator");
 	mod->setEnabled(canMod);
+	QAction *unmod = nullptr;
+	if (tk) {
+		unmod = menu.addAction("Remove moderator");
+		unmod->setEnabled(canMod);
+	}
 	menu.addSeparator();
 	QAction *copy = menu.addAction("Copy name");
-	if (m.platform == "tiktok") {
-		menu.addAction("TikTok moderation: coming next")->setEnabled(false);
+	if (tk && !tkIn) {
+		menu.addAction(env_.tiktok->hasSession() ? "Go LIVE from the TikTok LIVE dock to moderate"
+							 : "Log in from the TikTok LIVE dock to moderate")
+			->setEnabled(false);
+	} else if (tk) {
+		menu.addAction("TikTok has no comment delete for hosts")->setEnabled(false);
 	} else if (tw && !twIn) {
 		menu.addAction("Log in to Twitch under Accounts to moderate")->setEnabled(false);
 	} else if (yt && !ytIn) {
@@ -438,11 +464,14 @@ void ChatDock::openMenu(const Msg &msg)
 	const QString uid = m.userId, name = m.user, mid = m.id, text = m.text;
 	TwitchApi *twitch = env_.twitch;
 	YouTubeApi *youtube = env_.youtube;
-	auto run = [&](const QString &what, std::function<TwitchApi::Result()> t, std::function<YouTubeApi::Result()> y) {
+	auto run = [&](const QString &what, std::function<TwitchApi::Result()> t, std::function<YouTubeApi::Result()> y,
+		       std::function<void(tt::Api *, const QString &)> k) {
 		if (tw)
 			runTwitch(what, std::move(t));
 		else if (yt)
 			runYouTube(what, std::move(y));
+		else if (tk && k)
+			runTikTok(what, std::move(k));
 	};
 	if (a == reply) {
 		replyToId_ = tw ? mid : QString();
@@ -452,23 +481,53 @@ void ChatDock::openMenu(const Msg &msg)
 		input_->setFocus();
 	} else if (a == del) {
 		run("Deleted message from " + name, [twitch, mid] { return twitch->deleteMessage(mid); },
-		    [youtube, uid, text] { return youtube->deleteMessage(uid, text); });
-	} else if (a == t1 || a == t10 || a == t60 || a == t1d) {
-		const int secs = a == t1 ? 60 : a == t10 ? 600 : a == t60 ? 3600 : 86400;
-		const QString what = QString("Timed out %1 for %2").arg(name, a->text());
+		    [youtube, uid, text] { return youtube->deleteMessage(uid, text); }, {});
+	} else if (auto it = durations.find(a); it != durations.end()) {
+		const int secs = it->second;
+		const QString what = tk ? (secs ? QString("Muted %1 for %2").arg(name, a->text())
+						: QString("Muted %1 for the rest of this LIVE").arg(name))
+					: QString("Timed out %1 for %2").arg(name, a->text());
 		run(what, [twitch, uid, secs] { return twitch->ban(uid, secs, {}); },
-		    [youtube, uid, secs] { return youtube->ban(uid, secs); });
+		    [youtube, uid, secs] { return youtube->ban(uid, secs); },
+		    [uid, secs](tt::Api *api, const QString &room) { api->mute(room, uid, secs); });
+	} else if (unmute && a == unmute) {
+		runTikTok("Unmuted " + name, [uid](tt::Api *api, const QString &room) { api->unmute(room, uid); });
 	} else if (a == ban) {
-		run("Banned " + name, [twitch, uid] { return twitch->ban(uid, 0, {}); },
-		    [youtube, uid] { return youtube->ban(uid, 0); });
+		run((tk ? "Blocked " : "Banned ") + name, [twitch, uid] { return twitch->ban(uid, 0, {}); },
+		    [youtube, uid] { return youtube->ban(uid, 0); },
+		    [uid](tt::Api *api, const QString &room) { api->block(room, uid); });
 	} else if (a == unban) {
-		run("Unbanned " + name, [twitch, uid] { return twitch->unban(uid); }, [youtube, uid] { return youtube->unban(uid); });
+		run((tk ? "Unblocked " : "Unbanned ") + name, [twitch, uid] { return twitch->unban(uid); },
+		    [youtube, uid] { return youtube->unban(uid); },
+		    [uid](tt::Api *api, const QString &room) { api->unblock(room, uid); });
 	} else if (a == mod) {
 		run("Made " + name + " a moderator", [twitch, uid] { return twitch->addModerator(uid); },
-		    [youtube, uid] { return youtube->addModerator(uid); });
+		    [youtube, uid] { return youtube->addModerator(uid); },
+		    [uid](tt::Api *api, const QString &room) { api->setModerator(room, uid, true); });
+	} else if (unmod && a == unmod) {
+		runTikTok("Removed " + name + " as a moderator",
+			  [uid](tt::Api *api, const QString &room) { api->setModerator(room, uid, false); });
 	} else if (a == copy) {
 		QApplication::clipboard()->setText(m.login.isEmpty() ? name : m.login);
 	}
+}
+
+void ChatDock::runTikTok(const QString &what, std::function<void(tt::Api *, const QString &room)> fn)
+{
+	const QString room = env_.tiktokRoom();
+	if (room.isEmpty()) {
+		note("TikTok: the LIVE has ended");
+		return;
+	}
+	std::thread([self = QPointer<ChatDock>(this), api = env_.tiktok, room, what, fn] {
+		QString err;
+		try {
+			fn(api, room);
+		} catch (const std::exception &e) {
+			err = e.what();
+		}
+		post(self, [self, what, err] { self->note(err.isEmpty() ? what : "TikTok: " + err); });
+	}).detach();
 }
 
 void ChatDock::runTwitch(const QString &what, std::function<TwitchApi::Result()> fn)
@@ -523,7 +582,7 @@ void ChatDock::send()
 		}).detach();
 	if (toTikTok && tiktokReady()) {
 		tt::Api *tiktok = env_.tiktok;
-		const QString room = env_.hud->tiktokRoom();
+		const QString room = env_.tiktokRoom();
 		std::thread([self = QPointer<ChatDock>(this), tiktok, room, text] {
 			try {
 				tiktok->sendChat(room, text);
@@ -571,7 +630,7 @@ void ChatDock::updateTargets()
 
 bool ChatDock::tiktokReady() const
 {
-	return env_.tiktok && env_.tiktok->hasSession() && !env_.hud->tiktokRoom().isEmpty();
+	return env_.tiktok && env_.tiktokRoom && env_.tiktok->hasSession() && !env_.tiktokRoom().isEmpty();
 }
 
 void ChatDock::renderAccount()

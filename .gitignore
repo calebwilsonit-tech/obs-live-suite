@@ -1,2 +1,11 @@
 build/
 third_party/
+buddy-windows-pack/
+*.zip
+dist/
+electron-stage/
+deps/
+deps-qt6/
+obs-bin/
+obs-lib/
+obs-src/

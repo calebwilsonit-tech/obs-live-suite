@@ -26,15 +26,15 @@ combines:
    and latest names persist in settings.
 4. **Live Chat dock** ("Live Chat"): one feed for all three platforms, viewer
    counts, viewer list (Twitch chatters, TikTok joins), sending, and
-   moderation by clicking a name. Twitch and YouTube are wired up; TikTok is
-   read-only so far.
+   moderation by clicking a name, on all three. TikTok sending and moderation
+   work only while the TikTok dock is LIVE (they need our room id).
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `src/plugin.cpp` | Module load/unload, TikTok dock (compact, settings under the "settings" button), settings, goal persistence, overlay URL migration 4456→4457, "Add TikTok overlay" |
-| `src/tiktok.{hpp,cpp}` | TikTok webcast client (LIVE Studio identity aid 8311, regional host detection from cookies) |
+| `src/tiktok.{hpp,cpp}` | TikTok webcast client (LIVE Studio identity aid 8311, regional host detection from cookies; chat send, mute, block, moderator) |
 | `src/session.{hpp,cpp}` | LIVE lifecycle + Vertical Canvas vendor requests (`aitum-vertical-canvas`: status, update_stream_server/key with index 0, start/stop_streaming) |
 | `src/hud.{hpp,cpp}` | HUD HTTP/SSE server, Twitch IRC, YouTube chat, TikTok chat poller, goal counting, listeners for the chat dock |
 | `src/http.{hpp,cpp}` | Blocking libcurl helper |
@@ -80,6 +80,7 @@ Not yet tested (needs a real stream or the user's logins):
 - TikTok chat reading (`/webcast/im/fetch/` request shape is a best guess).
 - "Add TikTok overlay" (depends on `obs_get_source_by_name` finding the
   Vertical Canvas scenes "TikTok: Studio Cam" and "TikTok: Gameplay + Cam").
+- TikTok sending/moderation (needs a LIVE).
 - Twitch sending/moderation: user still has to register a Twitch app
   (dev.twitch.tv/console/apps/create: Chat Bot, Public client, redirect
   https://localhost) and paste the Client ID in Live Chat > Accounts.
@@ -91,21 +92,16 @@ Not yet tested (needs a real stream or the user's logins):
 
 ## Open items (in order)
 
-1. **TikTok sending and moderation.** The user approved researching the
-   official app. TikTok LIVE Studio 1.41.2 (Windows) was downloaded from
-   TikTok's update service (MD5 verified) to `~/.cache/tls-research/dl/` and
-   its app code extracted with 7-Zip to
-   `~/.cache/tls-research/x1/$_45_/resources/app/` (~1,250 JS files, no
-   asar). Next: rename `$_45_` to `app-files` (the `$` confused the remote
-   command guard), search the JS for `/webcast/...` endpoints for posting a
-   comment, deleting a comment, muting/silencing, kicking/blocking, adding a
-   moderator, then read the code around each to get the exact form fields.
-   Implement in `tiktok.cpp` (reuse `Api::request`) and wire into
-   `chatdock.cpp` (target combo index 2 and the openMenu actions are stubbed
-   with "coming next"). TikTok chat events already carry `id` (message id),
-   `user_id` and `login`. Afterwards delete `~/.cache/tls-research` entirely
-   (~2.2 GB). Warn the user: unofficial moderation is further against
-   TikTok's terms than going LIVE.
+1. **TikTok sending and moderation: done, untested.** Endpoints and body
+   shapes read from TikTok LIVE Studio 1.41.2's JS (JSON bodies unless noted):
+   `room/chat/` {room_id, content, emotes_with_index, client_start_timestamp_millisecond};
+   `room/silence/` {room_id, user_id, duration (s; 0 = rest of LIVE), silence_type};
+   `room/unsilence/`; `room/kick/user/` {kick_uid, room_id}; `room/unkick/user/`
+   (form); `user/admin/update/` (form: current_room_id, update_type 3 add / 2
+   remove, anchor_id, to_user_id). Hosts have no comment-delete endpoint.
+   room_id is `Room::roomId` (create's id_str), not the ping room id. Still to
+   do: try each on a real LIVE, then delete `~/.cache/tls-research`
+   (~2.2 GB) once the user OKs it.
 2. **Settings button label.** In `src/plugin.cpp` the TikTok dock's settings
    button uses `QString::fromUtf8("\u2699")`, which renders blank in this
    OBS font. Change it to `"..."`. The user hasn't approved this yet; ask.

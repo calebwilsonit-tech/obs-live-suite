@@ -1,0 +1,138 @@
+name: Build & Release Windows Plugin
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Download OBS deps (Qt6, libcurl) and OBS Studio 33.0.3
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path deps, deps-qt6, obs-bin, obs-lib | Out-Null
+
+          curl.exe -fsSL -o obs-deps.zip "https://github.com/obsproject/obs-deps/releases/download/2025-07-11/windows-deps-2025-07-11-x64.zip"
+          Expand-Archive -Path obs-deps.zip -DestinationPath deps -Force
+
+          curl.exe -fsSL -o obs-qt6.zip "https://github.com/obsproject/obs-deps/releases/download/2025-07-11/windows-deps-qt6-2025-07-11-x64.zip"
+          Expand-Archive -Path obs-qt6.zip -DestinationPath deps-qt6 -Force
+
+          curl.exe -fsSL -o obs-win.zip "https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Windows-x64.zip"
+          Expand-Archive -Path obs-win.zip -DestinationPath obs-bin -Force
+
+          git clone --depth 1 --branch 33.0.3 --filter=blob:none --sparse https://github.com/obsproject/obs-studio.git obs-src
+          Push-Location obs-src
+          git sparse-checkout set libobs frontend/api
+          Pop-Location
+
+          # Create minimal obsconfig.h expected by libobs headers
+          @"
+          #pragma once
+          #define OBS_VERSION "33.0.3"
+          #define OBS_DATA_PATH "../../data"
+          #define OBS_INSTALL_PREFIX ""
+          #define OBS_PLUGIN_DESTINATION "obs-plugins/64bit"
+          #define OBS_RELATIVE_PREFIX "../../"
+          #define OBS_UNIX_STRUCTURE 0
+          #define BUILD_CAPTIONS 0
+          #define HAVE_DBUS 0
+          #define HAVE_PULSEAUDIO 0
+          #define USE_XINPUT 0
+          "@ | Set-Content -Path obs-src/libobs/obsconfig.h -Encoding ASCII
+
+          # Generate import .lib files directly from OBS Studio's shipped DLLs
+          foreach ($dll in @("obs", "obs-frontend-api")) {
+            $dllPath = "obs-bin/bin/64bit/$dll.dll"
+            $defPath = "obs-lib/$dll.def"
+            $libPath = "obs-lib/$dll.lib"
+            $exports = dumpbin /EXPORTS $dllPath
+            $lines = @("LIBRARY $dll", "EXPORTS")
+            $inTable = $false
+            foreach ($line in $exports) {
+              if ($line -match "^\s+ordinal\s+hint") { $inTable = $true; continue }
+              if ($inTable -and $line -match "^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)") {
+                $sym = $matches[1]
+                if ($sym -ne "(forwarded") { $lines += "  $sym" }
+              } elseif ($inTable -and $line -match "^\s+Summary") {
+                break
+              }
+            }
+            Set-Content -Path $defPath -Value $lines -Encoding ASCII
+            lib /DEF:$defPath /OUT:$libPath /MACHINE:X64
+          }
+
+      - name: Configure & Build obs-live-suite.dll
+        shell: pwsh
+        run: |
+          $root = (Get-Location).Path
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_PREFIX_PATH="$root/deps-qt6" `
+            -DOBS_INCLUDE_DIR="$root/obs-src" `
+            -DOBS_LIB_DIR="$root/obs-lib" `
+            -DDEPS_DIR="$root/deps"
+          cmake --build build --config Release
+
+      - name: Package Windows Plugin + Electron TikTok Login Helper
+        shell: pwsh
+        run: |
+          $pkg = "dist/obs-live-suite"
+          New-Item -ItemType Directory -Force -Path "$pkg/bin/64bit", "$pkg/data/overlays", "$pkg/data/locale", "$pkg/data/login-helper" | Out-Null
+
+          Copy-Item "build/Release/obs-live-suite.dll" "$pkg/bin/64bit/obs-live-suite.dll"
+          Copy-Item "data/locale/en-US.ini" "$pkg/data/locale/"
+          Copy-Item "data/overlays/*.html" "$pkg/data/overlays/"
+
+          # Build Windows Electron runtime for TikTok login helper
+          New-Item -ItemType Directory -Force -Path electron-stage | Out-Null
+          Push-Location electron-stage
+          npm init -y | Out-Null
+          npm install --no-save electron@33 | Out-Null
+          Pop-Location
+
+          Copy-Item "electron-stage/node_modules/electron/dist/*" "$pkg/data/login-helper/" -Recurse -Force
+          Remove-Item "$pkg/data/login-helper/resources/default_app.asar" -ErrorAction SilentlyContinue
+          Rename-Item "$pkg/data/login-helper/electron.exe" "obs-tiktok-login.exe"
+          New-Item -ItemType Directory -Force -Path "$pkg/data/login-helper/resources/app" | Out-Null
+          Copy-Item "login-helper/main.js", "login-helper/package.json" "$pkg/data/login-helper/resources/app/"
+
+          # One-click Windows user-space installer (no admin required!)
+          @"
+          @echo off
+          set "DEST=%APPDATA%\obs-studio\plugins\obs-live-suite"
+          echo Installing obs-live-suite to %DEST% ...
+          if not exist "%DEST%" mkdir "%DEST%"
+          xcopy /E /I /Y "%~dp0obs-live-suite\*" "%DEST%\" >nul
+          echo.
+          echo Installed! Restart OBS Studio to see the TikTok LIVE and Multi-Platform Chat docks.
+          pause
+          "@ | Set-Content -Path "dist/INSTALL_OBS_LIVE_SUITE.bat" -Encoding ASCII
+
+          Compress-Archive -Path "dist/*" -DestinationPath "obs-live-suite-windows-x64.zip" -Force
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-live-suite-windows-x64
+          path: obs-live-suite-windows-x64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: obs-live-suite-windows-x64.zip
+          generate_release_notes: true

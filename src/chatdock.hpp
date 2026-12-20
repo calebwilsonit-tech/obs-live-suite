@@ -28,6 +28,7 @@ struct ChatDockEnv {
 	YouTubeApi *youtube = nullptr;
 	std::function<void()> saveYouTube;      // persist YouTubeApi::save()
 	tt::Api *tiktok = nullptr;              // the TikTok dock's logged-in session
+	std::function<QString()> tiktokRoom;    // our LIVE's room id, or empty when not LIVE
 };
 
 class ChatDock : public QWidget {
@@ -55,6 +56,7 @@ private:
 	void runTwitch(const QString &what, std::function<TwitchApi::Result()> fn);
 	void youtubeLogin();
 	void runYouTube(const QString &what, std::function<YouTubeApi::Result()> fn);
+	void runTikTok(const QString &what, std::function<void(tt::Api *, const QString &room)> fn);
 	void updateTargets();
 	bool tiktokReady() const;
 

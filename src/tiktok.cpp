@@ -1,6 +1,7 @@
 #include "tiktok.hpp"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QJsonDocument>
 #include <QSet>
 #include <QTimeZone>
@@ -197,7 +198,7 @@ QJsonObject Api::request(const char *method, const QString &path, const Params &
 }
 
 QByteArray Api::requestRaw(const char *method, const QString &path, const Params &params, const Params *form,
-			   const QString &base, bool common)
+			   const QString &base, bool common, const QJsonObject *json)
 {
 	Params query;
 	if (common) {
@@ -245,7 +246,8 @@ QByteArray Api::requestRaw(const char *method, const QString &path, const Params
 	struct curl_slist *headers = nullptr;
 	auto addHeader = [&](const QString &h) { headers = curl_slist_append(headers, h.toUtf8().constData()); };
 	addHeader("Accept: application/json, text/plain, */*");
-	addHeader("Content-Type: application/x-www-form-urlencoded; charset=UTF-8");
+	addHeader(json ? "Content-Type: application/json;charset=UTF-8"
+		       : "Content-Type: application/x-www-form-urlencoded; charset=UTF-8");
 	addHeader(QString("sdk_aid: ") + AID);
 	addHeader(QString("Referer: ") + WWW + "/");
 	const QString ck = cookieHeader(cookies);
@@ -268,7 +270,8 @@ QByteArray Api::requestRaw(const char *method, const QString &path, const Params
 	curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, onHeader);
 	curl_easy_setopt(curl, CURLOPT_HEADERDATA, &logId);
 	if (strcmp(method, "POST") == 0) {
-		postBody = encodeParams(form ? *form : Params{}).toUtf8();
+		postBody = json ? QJsonDocument(*json).toJson(QJsonDocument::Compact)
+				: encodeParams(form ? *form : Params{}).toUtf8();
 		const QString stub = QString::fromLatin1(QCryptographicHash::hash(postBody, QCryptographicHash::Md5).toHex());
 		addHeader("x-ss-stub: " + stub);
 		curl_easy_setopt(curl, CURLOPT_POST, 1L);
@@ -410,16 +413,77 @@ int Api::ping(int status, const Room &room)
 	return body.value("status_code").toInt();
 }
 
+QJsonObject Api::postJson(const QString &path, const QJsonObject &body)
+{
+	const QByteArray raw = requestRaw("POST", path, {}, nullptr, {}, true, &body);
+	const QJsonDocument doc = QJsonDocument::fromJson(raw);
+	if (!doc.isObject())
+		throw ApiError(QString("Non-JSON response from %1").arg(path).toStdString());
+	return doc.object();
+}
+
+void Api::check(const QJsonObject &body)
+{
+	const int code = body.value("status_code").toInt();
+	if (code == 0)
+		return;
+	ApiError e(QString("%1 (status_code %2)").arg(apiMessage(body)).arg(code).toStdString());
+	e.statusCode = code;
+	throw e;
+}
+
+QString Api::selfId()
+{
+	{
+		std::lock_guard lk(selfMu_);
+		if (!selfId_.isEmpty())
+			return selfId_;
+	}
+	const QString id = accountInfo().userId;
+	std::lock_guard lk(selfMu_);
+	selfId_ = id;
+	return id;
+}
+
 void Api::sendChat(const QString &roomId, const QString &text)
 {
-	const Params form = {{"room_id", roomId}, {"content", text}};
-	const QJsonObject body = request("POST", "/webcast/room/chat/", {{"room_id", roomId}}, &form);
-	const int code = body.value("status_code").toInt();
-	if (code != 0) {
-		ApiError e(QString("%1 (status_code %2)").arg(apiMessage(body)).arg(code).toStdString());
-		e.statusCode = code;
-		throw e;
-	}
+	check(postJson("/webcast/room/chat/", {{"room_id", roomId},
+					       {"content", text},
+					       {"emotes_with_index", ""},
+					       {"client_start_timestamp_millisecond", QDateTime::currentMSecsSinceEpoch()}}));
+}
+
+void Api::mute(const QString &roomId, const QString &userId, int seconds)
+{
+	check(postJson("/webcast/room/silence/", {{"room_id", roomId},
+						  {"user_id", userId},
+						  {"duration", seconds},
+						  {"silence_type", seconds != 0 ? 1 : 0}}));
+}
+
+void Api::unmute(const QString &roomId, const QString &userId)
+{
+	check(postJson("/webcast/room/unsilence/", {{"room_id", roomId}, {"user_id", userId}}));
+}
+
+void Api::block(const QString &roomId, const QString &userId)
+{
+	check(postJson("/webcast/room/kick/user/", {{"kick_uid", userId}, {"room_id", roomId}}));
+}
+
+void Api::unblock(const QString &roomId, const QString &userId)
+{
+	const Params form = {{"kick_uid", userId}, {"room_id", roomId}};
+	check(request("POST", "/webcast/room/unkick/user/", {}, &form));
+}
+
+void Api::setModerator(const QString &roomId, const QString &userId, bool on)
+{
+	const Params form = {{"current_room_id", roomId},
+			     {"update_type", on ? "3" : "2"}, // SetAdmin / UnSetAdmin
+			     {"anchor_id", selfId()},
+			     {"to_user_id", userId}};
+	check(request("POST", "/webcast/user/admin/update/", {}, &form));
 }
 
 QString apiMessage(const QJsonObject &body)

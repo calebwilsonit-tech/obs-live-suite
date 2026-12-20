@@ -533,7 +533,11 @@ private:
 	{
 		if (loginProc_)
 			return;
+#ifdef _WIN32
+		char *bin = obs_module_file("login-helper/obs-tiktok-login.exe");
+#else
 		char *bin = obs_module_file("login-helper/obs-tiktok-login");
+#endif
 		const QString program = QString::fromUtf8(bin ? bin : "");
 		bfree(bin);
 		if (program.isEmpty() || !QFile::exists(program)) {
@@ -542,7 +546,11 @@ private:
 		}
 		loginProc_ = new QProcess(this);
 		loginProc_->setProgram(program);
+#ifdef _WIN32
+		loginProc_->setArguments({"--profile=" + configPath("login-profile")});
+#else
 		loginProc_->setArguments({"--profile=" + configPath("login-profile"), "--ozone-platform-hint=auto"});
+#endif
 		connect(loginProc_, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
 			const QByteArray out = loginProc_->readAllStandardOutput();
 			loginProc_->deleteLater();
@@ -575,6 +583,7 @@ private:
 		QFile::remove(configPath("tiktok-session.json"));
 		QDir(configPath("login-profile")).removeRecursively();
 		g->api.cookies.clear();
+		g->api.forgetSelf();
 		accountLbl_->setText("Not logged in");
 		accessLbl_->clear();
 		addLog("logged out; the saved TikTok session was deleted");
@@ -585,6 +594,7 @@ public:
 	static void loadCookies(const QJsonArray &arr)
 	{
 		g->api.cookies.clear();
+		g->api.forgetSelf();
 		for (const auto &v : arr) {
 			const QJsonObject c = v.toObject();
 			g->api.cookies.push_back({c.value("name").toString(), c.value("value").toString()});
@@ -657,6 +667,10 @@ bool obs_module_load(void)
 	env.youtube = &g->youtube;
 	env.saveYouTube = [] { writeJson(configPath("youtube-auth.json"), g->youtube.save(), true); };
 	env.tiktok = &g->api;
+	env.tiktokRoom = [] {
+		const LiveSession::Snapshot s = g->session->snapshot();
+		return s.state == LiveSession::State::Live ? s.room.roomId : QString();
+	};
 	obs_frontend_add_dock_by_id("obs-live-suite-chat", "Live Chat", new ChatDock(main, env));
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 	blog(LOG_INFO, "[obs-live-suite] loaded");

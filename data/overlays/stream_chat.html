@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Minimal Floating Multi-Platform Chat</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: transparent;
+    font-family: 'Inter', 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
+    color: #f8fafc;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Borderless floating chat with smooth top fade-out */
+  #feed {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column; justify-content: flex-end;
+    gap: 8px;
+    padding: 12px 10px;
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,1) 18%, rgba(0,0,0,1) 100%);
+    mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,1) 18%, rgba(0,0,0,1) 100%);
+  }
+
+  .msg {
+    font-size: 15px;
+    line-height: 1.42;
+    word-wrap: break-word;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.95);
+    animation: riseIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    transition: opacity 0.8s ease;
+  }
+  .msg.fade { opacity: 0; }
+
+  .dot {
+    display: inline-block;
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    margin-right: 8px;
+    vertical-align: 1px;
+    background: #a855f7;
+  }
+  .msg.twitch  .dot { background: #a855f7; }
+  .msg.youtube .dot { background: #ef4444; }
+  .msg.tiktok  .dot { background: #2dd4bf; }
+
+  .user {
+    font-weight: 700;
+    color: #ffffff;
+    margin-right: 7px;
+  }
+  .msg.twitch  .user { color: #d8b4fe; }
+  .msg.youtube .user { color: #fca5a5; }
+  .msg.tiktok  .user { color: #99f6e4; }
+
+  .text {
+    font-weight: 450;
+    color: rgba(255, 255, 255, 0.94);
+  }
+
+  @keyframes riseIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+</style>
+</head>
+<body>
+<div id="feed"></div>
+<script>
+const feed = document.getElementById('feed');
+const MAX_MSG = 12;
+
+function addChat(ev) {
+  const plat = (ev.platform || 'twitch').toLowerCase();
+  const el = document.createElement('div');
+  el.className = 'msg ' + plat;
+  el.innerHTML = '<span class="dot"></span><span class="user"></span><span class="text"></span>';
+  el.querySelector('.user').textContent = ev.user || 'viewer';
+  el.querySelector('.text').textContent = ev.text || '';
+  feed.appendChild(el);
+  while (feed.children.length > MAX_MSG) feed.removeChild(feed.firstChild);
+  setTimeout(() => el.classList.add('fade'), 35000);
+  setTimeout(() => { if (el.parentNode) el.remove(); }, 36000);
+}
+
+function connect() {
+  const es = new EventSource('/stream_events');
+  es.onmessage = (m) => {
+    try {
+      const data = JSON.parse(m.data);
+      if (data.kind === 'chat') addChat(data);
+      if (data.kind === 'chat_clear') feed.innerHTML = '';
+    } catch {}
+  };
+  es.onerror = () => { es.close(); setTimeout(connect, 2000); };
+}
+connect();
+</script>
+</body>
+</html>
