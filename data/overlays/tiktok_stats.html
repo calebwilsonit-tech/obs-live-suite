@@ -1,0 +1,99 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>TikTok Stats & Goals</title>
+<style>
+  :root { --pink: #fe2c55; --cyan: #25f4ee; --glass: rgba(10, 12, 20, 0.62); }
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  body { width: 1080px; height: 300px; font-family: "Inter", "Segoe UI", system-ui, sans-serif; color: #fff; }
+  .wrap { position: absolute; left: 36px; right: 36px; top: 18px; display: flex; flex-direction: column; gap: 14px; }
+  .row { display: flex; gap: 14px; }
+  .chip {
+    flex: 1; display: flex; align-items: center; gap: 12px; padding: 12px 18px;
+    background: var(--glass); border-radius: 18px; backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,0.08); box-shadow: 0 6px 24px rgba(0,0,0,0.35);
+  }
+  .ico { font-size: 30px; line-height: 1; }
+  .num { font-size: 34px; font-weight: 800; letter-spacing: 0.5px; font-variant-numeric: tabular-nums; }
+  .lbl { font-size: 15px; text-transform: uppercase; letter-spacing: 2px; color: rgba(255,255,255,0.65); }
+  .goal { padding: 14px 18px; background: var(--glass); border-radius: 18px; border: 1px solid rgba(255,255,255,0.08); }
+  .goal-top { display: flex; justify-content: space-between; font-size: 20px; font-weight: 700; margin-bottom: 10px; }
+  .goal-top span:last-child { font-variant-numeric: tabular-nums; }
+  .bar { height: 18px; background: rgba(255,255,255,0.12); border-radius: 9px; overflow: hidden; }
+  .fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--cyan), var(--pink)); border-radius: 9px; transition: width 0.8s cubic-bezier(.2,.8,.2,1); }
+  .gifter { font-size: 18px; color: rgba(255,255,255,0.8); padding-left: 6px; min-height: 24px; }
+  .gifter b { color: #ffd166; }
+  .pulse { animation: pulse 0.6s ease; }
+  @keyframes pulse { 0% { transform: scale(1); } 40% { transform: scale(1.08); } 100% { transform: scale(1); } }
+  .heart { position: absolute; font-size: 34px; pointer-events: none; animation: float 1.8s ease-out forwards; }
+  @keyframes float { 0% { opacity: 1; transform: translateY(0) scale(0.6); } 100% { opacity: 0; transform: translateY(-160px) scale(1.3); } }
+  .hidden { opacity: 0; transition: opacity 0.6s; }
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap">
+  <div class="row">
+    <div class="chip" id="c-viewers"><span class="ico">👁</span><div><div class="num" id="viewers">0</div><div class="lbl">Watching</div></div></div>
+    <div class="chip" id="c-likes"><span class="ico">❤️</span><div><div class="num" id="likes">0</div><div class="lbl">Likes</div></div></div>
+    <div class="chip" id="c-diamonds"><span class="ico">💎</span><div><div class="num" id="diamonds">0</div><div class="lbl">Diamonds</div></div></div>
+  </div>
+  <div class="goal" id="c-goal">
+    <div class="goal-top"><span>Follower goal</span><span id="goal-txt">0 / 50</span></div>
+    <div class="bar"><div class="fill" id="goal-fill"></div></div>
+  </div>
+  <div class="gifter" id="gifter"></div>
+</div>
+<script>
+const q = new URLSearchParams(location.search);
+const GOAL = Math.max(1, parseInt(q.get('goal') || '50', 10));
+const $ = (id) => document.getElementById(id);
+let last = { viewers: 0, likes: 0, follows: 0, diamonds: 0 };
+
+const fmt = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'K' : String(n);
+function pulse(id) { const el = $(id); el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse'); }
+
+function hearts(n) {
+  const box = $('c-likes').getBoundingClientRect();
+  for (let i = 0; i < Math.min(n, 6); i++) {
+    const h = document.createElement('div');
+    h.className = 'heart';
+    h.textContent = ['❤️', '💖', '💗', '🩷'][i % 4];
+    h.style.left = (box.left + 20 + Math.random() * (box.width - 60)) + 'px';
+    h.style.top = (box.top + 10) + 'px';
+    h.style.animationDelay = (i * 0.12) + 's';
+    document.body.appendChild(h);
+    setTimeout(() => h.remove(), 2400);
+  }
+}
+
+function render(s) {
+  $('viewers').textContent = fmt(s.viewers || 0);
+  $('likes').textContent = fmt(s.likes || 0);
+  $('diamonds').textContent = fmt(s.diamonds || 0);
+  const f = s.follows || 0;
+  $('goal-txt').textContent = `${f} / ${GOAL}`;
+  $('goal-fill').style.width = Math.min(100, (f / GOAL) * 100) + '%';
+  $('gifter').innerHTML = s.top_gifter ? `🏆 Top gifter: <b></b> · ${fmt(s.top_gifter_diamonds || 0)} 💎` : '';
+  if (s.top_gifter) $('gifter').querySelector('b').textContent = s.top_gifter;
+  if ((s.likes || 0) > last.likes && last.likes > 0) { hearts(Math.ceil(((s.likes || 0) - last.likes) / 5)); pulse('c-likes'); }
+  if (f > last.follows) pulse('c-goal');
+  if ((s.diamonds || 0) > last.diamonds) pulse('c-diamonds');
+  last = { viewers: s.viewers || 0, likes: s.likes || 0, follows: f, diamonds: s.diamonds || 0 };
+}
+
+function connect() {
+  const es = new EventSource('/stream_events');
+  es.onmessage = (m) => {
+    try {
+      const d = JSON.parse(m.data);
+      if (d.kind === 'tiktok_stats') render(d);
+    } catch {}
+  };
+  es.onerror = () => { es.close(); setTimeout(connect, 2000); };
+}
+render(last);
+connect();
+</script>
+</body>
+</html>
