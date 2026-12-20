@@ -39,16 +39,26 @@
     <div class="chip" id="c-diamonds"><span class="ico">💎</span><div><div class="num" id="diamonds">0</div><div class="lbl">Diamonds</div></div></div>
   </div>
   <div class="goal" id="c-goal">
-    <div class="goal-top"><span>Follower goal</span><span id="goal-txt">0 / 50</span></div>
+    <div class="goal-top"><span id="goal-label">Goal</span><span id="goal-txt">0 / 50</span></div>
     <div class="bar"><div class="fill" id="goal-fill"></div></div>
   </div>
   <div class="gifter" id="gifter"></div>
 </div>
 <script>
-const q = new URLSearchParams(location.search);
-const GOAL = Math.max(1, parseInt(q.get('goal') || '50', 10));
 const $ = (id) => document.getElementById(id);
 let last = { viewers: 0, likes: 0, follows: 0, diamonds: 0 };
+let goalCur = 0;
+
+// The goal is the same one the HUD shows: set in the TikTok LIVE dock and
+// counted by the plugin (follows and/or subs from every platform).
+function renderGoal(d) {
+  if (typeof d.goal_cur !== 'number' || !(d.goal_max > 0)) return;
+  if (d.goal_cur > goalCur) pulse('c-goal');
+  goalCur = d.goal_cur;
+  $('goal-label').textContent = ({ 'FOLLOW GOAL': 'Follower goal', 'SUB GOAL': 'Sub goal' })[d.goal_label] || 'Goal';
+  $('goal-txt').textContent = `${d.goal_cur} / ${d.goal_max}`;
+  $('goal-fill').style.width = Math.min(100, (d.goal_cur / d.goal_max) * 100) + '%';
+}
 
 const fmt = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'K' : String(n);
 function pulse(id) { const el = $(id); el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse'); }
@@ -72,12 +82,9 @@ function render(s) {
   $('likes').textContent = fmt(s.likes || 0);
   $('diamonds').textContent = fmt(s.diamonds || 0);
   const f = s.follows || 0;
-  $('goal-txt').textContent = `${f} / ${GOAL}`;
-  $('goal-fill').style.width = Math.min(100, (f / GOAL) * 100) + '%';
   $('gifter').innerHTML = s.top_gifter ? `🏆 Top gifter: <b></b> · ${fmt(s.top_gifter_diamonds || 0)} 💎` : '';
   if (s.top_gifter) $('gifter').querySelector('b').textContent = s.top_gifter;
   if ((s.likes || 0) > last.likes && last.likes > 0) { hearts(Math.ceil(((s.likes || 0) - last.likes) / 5)); pulse('c-likes'); }
-  if (f > last.follows) pulse('c-goal');
   if ((s.diamonds || 0) > last.diamonds) pulse('c-diamonds');
   last = { viewers: s.viewers || 0, likes: s.likes || 0, follows: f, diamonds: s.diamonds || 0 };
 }
@@ -88,6 +95,7 @@ function connect() {
     try {
       const d = JSON.parse(m.data);
       if (d.kind === 'tiktok_stats') render(d);
+      if (d.kind === 'hud') renderGoal(d);
     } catch {}
   };
   es.onerror = () => { es.close(); setTimeout(connect, 2000); };

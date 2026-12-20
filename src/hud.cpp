@@ -246,8 +246,81 @@ QJsonObject Hud::snapshot()
 	};
 }
 
+void Hud::setGoal(const Goal &goal)
+{
+	QJsonObject ev;
+	{
+		std::lock_guard lk(mu_);
+		goal_ = goal;
+		ev = hudEvent();
+	}
+	broadcast(ev);
+}
+
+Hud::Goal Hud::goal()
+{
+	std::lock_guard lk(mu_);
+	return goal_;
+}
+
+QJsonObject Hud::hudEvent()
+{
+	const QString label = goal_.counts == "follows" ? "FOLLOW GOAL" : goal_.counts == "subs" ? "SUB GOAL" : "GOAL";
+	QJsonObject ev{{"kind", "hud"}, {"goal_cur", goal_.cur}, {"goal_max", goal_.max}, {"goal_label", label}};
+	if (!goal_.latestFollow.isEmpty())
+		ev["latest_follow"] = goal_.latestFollow;
+	if (!goal_.latestSub.isEmpty())
+		ev["latest_sub"] = goal_.latestSub;
+	return ev;
+}
+
+// Alerts carry goal: "follow" or "sub" when they should move the goal bar.
+void Hud::countForGoal(const QJsonObject &event)
+{
+	const QString kind = event.value("kind").toString();
+	QJsonObject ev;
+	Goal snap;
+	{
+		std::lock_guard lk(mu_);
+		if (kind == "hud") {
+			// Manual edits from the control dock become the new state.
+			bool changed = false;
+			if (event.value("goal_max").toInt() > 0 && event.contains("goal_cur")) {
+				goal_.max = event.value("goal_max").toInt();
+				goal_.cur = std::max(0, event.value("goal_cur").toInt());
+				changed = true;
+			}
+			if (!changed)
+				return;
+			snap = goal_;
+		} else if (kind == "alert") {
+			const QString what = event.value("goal").toString();
+			const QString type = event.value("type").toString();
+			const QString user = event.value("user").toString();
+			if (what == "follow")
+				goal_.latestFollow = user;
+			else if ((what == "sub" || type == "gift") && !user.isEmpty())
+				goal_.latestSub = user;
+			const bool counts = (what == "follow" && goal_.counts != "subs") ||
+					    (what == "sub" && goal_.counts != "follows");
+			if (counts)
+				++goal_.cur;
+			if (what.isEmpty() && type != "gift")
+				return;
+			snap = goal_;
+			ev = hudEvent();
+		} else {
+			return;
+		}
+	}
+	onGoalChanged(snap);
+	if (!ev.isEmpty())
+		broadcast(ev);
+}
+
 void Hud::broadcast(const QJsonObject &event)
 {
+	countForGoal(event);
 	if (event.value("kind").toString() == "chat") {
 		std::lock_guard lk(mu_);
 		recentChat_.push_back(event);
@@ -317,6 +390,11 @@ void Hud::handle(QTcpSocket *s)
 	if (method == "GET" && path == "/stream_events") {
 		s->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
 			 "Access-Control-Allow-Origin: *\r\nConnection: keep-alive\r\n\r\n: connected\n\n");
+		{
+			// Overlays get the current goal and latest names as soon as they load.
+			std::lock_guard lk(mu_);
+			s->write("data: " + QJsonDocument(hudEvent()).toJson(QJsonDocument::Compact) + "\n\n");
+		}
 		sse_.append(s);
 		return;
 	}
@@ -468,12 +546,12 @@ void Hud::twitchLine(const QString &raw)
 			const QString label = id == "resub" ? QString("resubscribed (%1 mo) on twitch")
 								      .arg(tags.value("msg-param-cumulative-months", "1"))
 							    : QString("subscribed on twitch");
-			broadcast({{"kind", "alert"}, {"platform", "twitch"}, {"type", "sub"}, {"label", label}, {"user", user}});
+			broadcast({{"kind", "alert"}, {"platform", "twitch"}, {"type", "sub"}, {"label", label}, {"user", user}, {"goal", "sub"}});
 		} else if (id == "subgift" || id == "anonsubgift" || id == "submysterygift") {
 			broadcast({{"kind", "alert"},
 				   {"platform", "twitch"},
 				   {"type", "gift"},
-				   {"label", "gifted a twitch sub"},
+				   {"label", "gifted a twitch sub"}, {"goal", "sub"},
 				   {"user", user}});
 		} else if (id == "raid") {
 			const QString n = tags.value("msg-param-viewerCount");
@@ -608,7 +686,7 @@ void Hud::youtubePoll()
 				events.append({{"kind", "alert"},
 					       {"platform", "youtube"},
 					       {"type", "sub"},
-					       {"label", "new youtube member"},
+					       {"label", "new youtube member"}, {"goal", "sub"},
 					       {"user", ytAuthor(m)}});
 			}
 		}
@@ -748,7 +826,7 @@ void Hud::tiktokRun(QString roomId)
 							broadcast({{"kind", "alert"},
 								   {"platform", "tiktok"},
 								   {"type", "follow"},
-								   {"label", "followed on tiktok"},
+								   {"label", "followed on tiktok"}, {"goal", "follow"},
 								   {"user", user}});
 						} else if (s.n(4) >= 2) {
 							++shares;

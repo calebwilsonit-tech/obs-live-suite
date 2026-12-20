@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <thread>
 
@@ -39,6 +40,17 @@ public:
 	void stop();
 	int port() const { return port_; }
 
+	// The goal bar counts follows and/or subs from every platform by itself.
+	struct Goal {
+		int cur = 0, max = 50;
+		QString counts = "follows+subs"; // follows+subs | follows | subs
+		QString latestFollow, latestSub;
+	};
+	void setGoal(const Goal &goal);
+	Goal goal();
+	// Runs on whatever thread counted the event; keep it short.
+	std::function<void(const Goal &)> onGoalChanged = [](const Goal &) {};
+
 	// Thread-safe.
 	void broadcast(const QJsonObject &event);
 	// Starts/stops the TikTok chat poller. Thread-safe, call from the UI.
@@ -49,6 +61,9 @@ private:
 	void handle(QTcpSocket *s);
 	void sendOverlay(QTcpSocket *s, const QString &name);
 	QJsonObject snapshot();
+	QJsonObject hudEvent(); // caller holds mu_
+	void countForGoal(const QJsonObject &event);
+	Goal goal_;
 	void setStatus(const QString &platform, const QString &state, bool live);
 
 	void twitchConnect();

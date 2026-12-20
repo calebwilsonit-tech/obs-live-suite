@@ -84,6 +84,28 @@ struct Plugin {
 };
 Plugin *g = nullptr;
 
+// The goal count and latest names survive OBS restarts. UI thread only.
+void saveGoal(const Hud::Goal &goal)
+{
+	g->settings["goal"] = goal.max;
+	g->settings["goalCounts"] = goal.counts;
+	g->settings["goalCur"] = goal.cur;
+	g->settings["latestFollow"] = goal.latestFollow;
+	g->settings["latestSub"] = goal.latestSub;
+	writeJson(configPath("settings.json"), g->settings);
+}
+
+Hud::Goal loadGoal()
+{
+	Hud::Goal goal;
+	goal.max = g->settings.value("goal").toInt(g->settings.value("followGoal").toInt(50));
+	goal.counts = g->settings.value("goalCounts").toString("follows+subs");
+	goal.cur = g->settings.value("goalCur").toInt(0);
+	goal.latestFollow = g->settings.value("latestFollow").toString();
+	goal.latestSub = g->settings.value("latestSub").toString();
+	return goal;
+}
+
 Hud::Accounts hudAccounts()
 {
 	return {g->settings.value("twitch").toString(), g->settings.value("youtube").toString(),
@@ -216,10 +238,17 @@ public:
 		youtube_->setPlaceholderText("@handle");
 		goal_ = new QSpinBox;
 		goal_->setRange(1, 100000);
-		goal_->setValue(g->settings.value("followGoal").toInt(50));
+		goal_->setValue(g->hud->goal().max);
+		goal_->setToolTip("Follows and subs from every platform count toward it automatically");
+		connect(goal_, &QSpinBox::valueChanged, this, [](int v) {
+			Hud::Goal goal = g->hud->goal();
+			goal.max = v;
+			g->hud->setGoal(goal);
+			saveGoal(goal);
+		});
 		hf->addRow("Twitch channel", twitch_);
 		hf->addRow("YouTube", youtube_);
-		hf->addRow("Follower goal", goal_);
+		hf->addRow("Goal", goal_);
 		auto *hb = new QHBoxLayout;
 		auto *applyHud = new QPushButton("Apply");
 		auto *addOverlay = new QPushButton("Add TikTok overlay");
@@ -559,6 +588,16 @@ bool obs_module_load(void)
 
 	g->hud = std::make_unique<Hud>(g->api);
 	g->hud->start(g->settings.value("hudPort").toInt(4457), hudAccounts());
+	g->hud->setGoal(loadGoal());
+	g->hud->onGoalChanged = [](const Hud::Goal &goal) {
+		QMetaObject::invokeMethod(
+			qApp,
+			[goal] {
+				if (g)
+					saveGoal(goal);
+			},
+			Qt::QueuedConnection);
+	};
 
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	obs_frontend_add_dock_by_id("obs-live-suite-tiktok", "TikTok LIVE", new TikTokDock(main));
