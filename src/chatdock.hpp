@@ -4,6 +4,7 @@
 
 #include "hud.hpp"
 #include "twitch.hpp"
+#include "youtube.hpp"
 
 #include <QJsonObject>
 #include <QWidget>
@@ -24,6 +25,8 @@ struct ChatDockEnv {
 	TwitchApi *twitch = nullptr;
 	std::function<QString()> twitchChannel; // from the overlay settings
 	std::function<void()> saveTwitch;       // persist TwitchApi::save()
+	YouTubeApi *youtube = nullptr;
+	std::function<void()> saveYouTube;      // persist YouTubeApi::save()
 };
 
 class ChatDock : public QWidget {
@@ -49,6 +52,9 @@ private:
 	void refreshViewers();
 	void twitchLogin();
 	void runTwitch(const QString &what, std::function<TwitchApi::Result()> fn);
+	void youtubeLogin();
+	void runYouTube(const QString &what, std::function<YouTubeApi::Result()> fn);
+	void updateTargets();
 
 	ChatDockEnv env_;
 	std::deque<Msg> msgs_;
@@ -66,4 +72,11 @@ private:
 	std::deque<std::pair<QString, QString>> tiktokJoins_; // name, login
 	QString replyToId_;
 	bool loginBusy_ = false;
+
+	QLineEdit *ytClientId_, *ytSecret_;
+	QLabel *ytLbl_;
+	QPushButton *ytLoginBtn_, *ytLogoutBtn_;
+	bool ytLoginBusy_ = false;
+	int youtubeViewers_ = -1;
+	int tick_ = 0;
 };

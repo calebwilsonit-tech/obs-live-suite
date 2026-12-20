@@ -12,7 +12,7 @@ CXXFLAGS := -std=c++20 -O2 -g -fPIC -Wall -Wextra -Wno-unused-parameter -I/usr/i
             $(filter-out -std=% -Werror -fvisibility=hidden,$(shell pkg-config --cflags $(PKGS)))
 LDLIBS   := $(shell pkg-config --libs $(PKGS))
 
-SRC := src/plugin.cpp src/tiktok.cpp src/session.cpp src/hud.cpp src/http.cpp src/twitch.cpp src/chatdock.cpp
+SRC := src/plugin.cpp src/tiktok.cpp src/session.cpp src/hud.cpp src/http.cpp src/twitch.cpp src/youtube.cpp src/chatdock.cpp
 OBJ := $(SRC:src/%.cpp=build/%.o)
 
 .PHONY: all install uninstall clean

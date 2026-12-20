@@ -61,6 +61,12 @@ public:
 	void broadcast(const QJsonObject &event);
 	// Starts/stops the TikTok chat poller. Thread-safe, call from the UI.
 	void setTikTokRoom(const QString &roomId, const QString &handle);
+	// The YouTube live video whose chat is being read, or empty.
+	QString youtubeVideo()
+	{
+		std::lock_guard lk(mu_);
+		return ytVideo_;
+	}
 
 private:
 	void onConnection();
@@ -102,7 +108,7 @@ private:
 
 	QNetworkAccessManager *net_ = nullptr;
 	QTimer *ytTimer_ = nullptr;
-	QString ytKey_, ytVersion_, ytContinuation_;
+	QString ytKey_, ytVersion_, ytContinuation_, ytVideo_;
 	bool ytFirstBatch_ = true;
 
 	std::thread ttThread_;

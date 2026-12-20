@@ -607,6 +607,10 @@ void Hud::youtubeWait(const QString &why)
 	setStatus("youtube", "WAITING FOR LIVE", false);
 	if (!why.isEmpty())
 		hlog("youtube: " + why);
+	{
+		std::lock_guard lk(mu_);
+		ytVideo_.clear();
+	}
 	ytContinuation_.clear();
 	ytTimer_->disconnect();
 	QObject::connect(ytTimer_, &QTimer::timeout, ctx_, [this] { youtubeCheck(); });
@@ -665,6 +669,10 @@ void Hud::youtubeOpenChat(const QString &videoId)
 			return;
 		}
 		setStatus("youtube", "LIVE (" + videoId + ")", true);
+		{
+			std::lock_guard lk(mu_);
+			ytVideo_ = videoId;
+		}
 		hlog("youtube: live chat open for " + videoId);
 		ytFirstBatch_ = true;
 		youtubePoll();
@@ -695,7 +703,23 @@ void Hud::youtubePoll()
 		}
 		QList<QJsonObject> events;
 		for (const auto &a : lc.value("actions").toArray()) {
-			const QJsonObject item = a.toObject().value("addChatItemAction").toObject().value("item").toObject();
+			const QJsonObject act = a.toObject();
+			if (act.contains("markChatItemAsDeletedAction")) {
+				events.append({{"kind", "chat_delete"},
+					       {"platform", "youtube"},
+					       {"id", act.value("markChatItemAsDeletedAction").toObject().value("targetItemId").toString()}});
+				continue;
+			}
+			if (act.contains("markChatItemsByAuthorAsDeletedAction")) {
+				events.append({{"kind", "chat_clear_user"},
+					       {"platform", "youtube"},
+					       {"user_id", act.value("markChatItemsByAuthorAsDeletedAction")
+								   .toObject()
+								   .value("externalChannelId")
+								   .toString()}});
+				continue;
+			}
+			const QJsonObject item = act.value("addChatItemAction").toObject().value("item").toObject();
 			if (item.contains("liveChatTextMessageRenderer")) {
 				const QJsonObject m = item.value("liveChatTextMessageRenderer").toObject();
 				events.append({{"kind", "chat"},

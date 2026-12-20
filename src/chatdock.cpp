@@ -98,7 +98,25 @@ ChatDock::ChatDock(QWidget *parent, ChatDockEnv env) : QWidget(parent), env_(std
 	ab->addWidget(loginBtn_);
 	ab->addWidget(logoutBtn_);
 	af->addRow(ab);
-	auto *help = new QLabel("YouTube and TikTok: chat shows here now; replying and moderating there come next.");
+	ytClientId_ = new QLineEdit(env_.youtube->clientId());
+	ytClientId_->setPlaceholderText("...apps.googleusercontent.com");
+	ytSecret_ = new QLineEdit(env_.youtube->clientSecret());
+	ytSecret_->setEchoMode(QLineEdit::Password);
+	af->addRow("YouTube client ID", ytClientId_);
+	af->addRow("YouTube client secret", ytSecret_);
+	ytLbl_ = new QLabel;
+	ytLbl_->setWordWrap(true);
+	ytLbl_->setTextFormat(Qt::RichText);
+	ytLbl_->setOpenExternalLinks(true);
+	ytLbl_->setStyleSheet("font-size: 11px;");
+	af->addRow(ytLbl_);
+	auto *yb = new QHBoxLayout;
+	ytLoginBtn_ = new QPushButton("Log in to YouTube");
+	ytLogoutBtn_ = new QPushButton("Log out");
+	yb->addWidget(ytLoginBtn_);
+	yb->addWidget(ytLogoutBtn_);
+	af->addRow(yb);
+	auto *help = new QLabel("TikTok: chat shows here now; replying and moderating there come next.");
 	help->setWordWrap(true);
 	help->setStyleSheet("font-size: 11px; color: gray;");
 	af->addRow(help);
@@ -129,9 +147,7 @@ ChatDock::ChatDock(QWidget *parent, ChatDockEnv env) : QWidget(parent), env_(std
 	target_->addItem("Twitch", "twitch");
 	target_->addItem("YouTube", "youtube");
 	target_->addItem("TikTok", "tiktok");
-	for (int i : {1, 2}) // not wired up yet
-		if (auto *m = qobject_cast<QStandardItemModel *>(target_->model()))
-			m->item(i)->setEnabled(false);
+	target_->addItem("All", "all");
 	input_ = new QLineEdit;
 	input_->setPlaceholderText("Send a message");
 	auto *sendBtn = new QPushButton("Send");
@@ -154,6 +170,27 @@ ChatDock::ChatDock(QWidget *parent, ChatDockEnv env) : QWidget(parent), env_(std
 		renderAccount();
 	});
 	connect(loginBtn_, &QPushButton::clicked, this, [this] { twitchLogin(); });
+	auto saveYtClient = [this] {
+		const QString id = ytClientId_->text().trimmed(), secret = ytSecret_->text().trimmed();
+		if (id == env_.youtube->clientId() && secret == env_.youtube->clientSecret())
+			return;
+		env_.youtube->setClient(id, secret);
+		env_.saveYouTube();
+		renderAccount();
+	};
+	connect(ytClientId_, &QLineEdit::editingFinished, this, saveYtClient);
+	connect(ytSecret_, &QLineEdit::editingFinished, this, saveYtClient);
+	connect(ytLoginBtn_, &QPushButton::clicked, this, [this] { youtubeLogin(); });
+	connect(ytLogoutBtn_, &QPushButton::clicked, this, [this] {
+		std::thread([this, self = QPointer<ChatDock>(this)] {
+			env_.youtube->logout();
+			post(self, [self] {
+				self->env_.saveYouTube();
+				self->renderAccount();
+				self->note("Logged out of YouTube");
+			});
+		}).detach();
+	});
 	connect(logoutBtn_, &QPushButton::clicked, this, [this] {
 		std::thread([this, self = QPointer<ChatDock>(this)] {
 			env_.twitch->logout();
@@ -317,6 +354,19 @@ void ChatDock::pollCounts()
 {
 	if (viewersBox_->isVisible())
 		refreshViewers();
+	env_.youtube->setVideo(env_.hud->youtubeVideo());
+	if (env_.youtube->video().isEmpty()) {
+		youtubeViewers_ = -1;
+		renderCounts();
+	} else if (env_.youtube->loggedIn() && (tick_++ % 2 == 0)) { // about once a minute: 1 quota unit
+		std::thread([this, self = QPointer<ChatDock>(this)] {
+			const int n = env_.youtube->viewerCount();
+			post(self, [self, n] {
+				self->youtubeViewers_ = n;
+				self->renderCounts();
+			});
+		}).detach();
+	}
 	if (!env_.twitch->loggedIn())
 		return;
 	std::thread([this, self = QPointer<ChatDock>(this)] {
@@ -333,17 +383,18 @@ void ChatDock::pollCounts()
 void ChatDock::openMenu(const Msg &msg)
 {
 	const Msg m = msg; // the feed may change while the menu is open
-	const bool tw = m.platform == "twitch";
-	const bool canMod = tw && env_.twitch->loggedIn() && !m.userId.isEmpty();
+	const bool tw = m.platform == "twitch", yt = m.platform == "youtube";
+	const bool twIn = env_.twitch->loggedIn(), ytIn = env_.youtube->loggedIn();
+	const bool canMod = !m.userId.isEmpty() && ((tw && twIn) || (yt && ytIn));
 
 	QMenu menu(this);
 	auto *title = menu.addAction(QString("%1 (%2)").arg(m.user, tag(m.platform)));
 	title->setEnabled(false);
 	menu.addSeparator();
 	QAction *reply = menu.addAction("Reply");
-	reply->setEnabled(tw && env_.twitch->loggedIn());
+	reply->setEnabled((tw && twIn) || (yt && ytIn));
 	QAction *del = menu.addAction("Delete message");
-	del->setEnabled(canMod && !m.id.isEmpty() && !m.deleted);
+	del->setEnabled(canMod && !m.deleted && (tw ? !m.id.isEmpty() : !m.text.isEmpty()));
 	QMenu *to = menu.addMenu("Timeout");
 	to->setEnabled(canMod);
 	QAction *t1 = to->addAction("1 minute");
@@ -358,36 +409,50 @@ void ChatDock::openMenu(const Msg &msg)
 	mod->setEnabled(canMod);
 	menu.addSeparator();
 	QAction *copy = menu.addAction("Copy name");
-	if (!tw) {
-		auto *n = menu.addAction(m.platform == "youtube" ? "YouTube moderation: coming next"
-								 : "TikTok moderation: coming next");
-		n->setEnabled(false);
-	} else if (!env_.twitch->loggedIn()) {
-		auto *n = menu.addAction("Log in to Twitch under Accounts to moderate");
-		n->setEnabled(false);
+	if (m.platform == "tiktok") {
+		menu.addAction("TikTok moderation: coming next")->setEnabled(false);
+	} else if (tw && !twIn) {
+		menu.addAction("Log in to Twitch under Accounts to moderate")->setEnabled(false);
+	} else if (yt && !ytIn) {
+		menu.addAction("Log in to YouTube under Accounts to moderate")->setEnabled(false);
+	} else if (yt) {
+		menu.addAction("YouTube quota: delete 55, timeout/ban 200 of 10,000 a day")->setEnabled(false);
 	}
 
 	QAction *a = menu.exec(QCursor::pos());
 	if (!a)
 		return;
-	const QString uid = m.userId, name = m.user, mid = m.id;
-	TwitchApi *api = env_.twitch;
+	const QString uid = m.userId, name = m.user, mid = m.id, text = m.text;
+	TwitchApi *twitch = env_.twitch;
+	YouTubeApi *youtube = env_.youtube;
+	auto run = [&](const QString &what, std::function<TwitchApi::Result()> t, std::function<YouTubeApi::Result()> y) {
+		if (tw)
+			runTwitch(what, std::move(t));
+		else if (yt)
+			runYouTube(what, std::move(y));
+	};
 	if (a == reply) {
-		replyToId_ = mid;
-		target_->setCurrentIndex(0);
+		replyToId_ = tw ? mid : QString();
+		target_->setCurrentIndex(target_->findData(m.platform));
+		input_->setText(yt ? "@" + name + " " : QString());
 		input_->setPlaceholderText("Reply to " + name);
 		input_->setFocus();
 	} else if (a == del) {
-		runTwitch("Deleted message from " + name, [api, mid] { return api->deleteMessage(mid); });
+		run("Deleted message from " + name, [twitch, mid] { return twitch->deleteMessage(mid); },
+		    [youtube, uid, text] { return youtube->deleteMessage(uid, text); });
 	} else if (a == t1 || a == t10 || a == t60 || a == t1d) {
 		const int secs = a == t1 ? 60 : a == t10 ? 600 : a == t60 ? 3600 : 86400;
-		runTwitch(QString("Timed out %1 for %2").arg(name, a->text()), [api, uid, secs] { return api->ban(uid, secs, {}); });
+		const QString what = QString("Timed out %1 for %2").arg(name, a->text());
+		run(what, [twitch, uid, secs] { return twitch->ban(uid, secs, {}); },
+		    [youtube, uid, secs] { return youtube->ban(uid, secs); });
 	} else if (a == ban) {
-		runTwitch("Banned " + name, [api, uid] { return api->ban(uid, 0, {}); });
+		run("Banned " + name, [twitch, uid] { return twitch->ban(uid, 0, {}); },
+		    [youtube, uid] { return youtube->ban(uid, 0); });
 	} else if (a == unban) {
-		runTwitch("Unbanned " + name, [api, uid] { return api->unban(uid); });
+		run("Unbanned " + name, [twitch, uid] { return twitch->unban(uid); }, [youtube, uid] { return youtube->unban(uid); });
 	} else if (a == mod) {
-		runTwitch("Made " + name + " a moderator", [api, uid] { return api->addModerator(uid); });
+		run("Made " + name + " a moderator", [twitch, uid] { return twitch->addModerator(uid); },
+		    [youtube, uid] { return youtube->addModerator(uid); });
 	} else if (a == copy) {
 		QApplication::clipboard()->setText(m.login.isEmpty() ? name : m.login);
 	}
@@ -401,27 +466,52 @@ void ChatDock::runTwitch(const QString &what, std::function<TwitchApi::Result()>
 	}).detach();
 }
 
+void ChatDock::runYouTube(const QString &what, std::function<YouTubeApi::Result()> fn)
+{
+	std::thread([self = QPointer<ChatDock>(this), what, fn] {
+		const YouTubeApi::Result r = fn();
+		post(self, [self, what, r] { self->note(r.ok ? what : "YouTube: " + r.error); });
+	}).detach();
+}
+
 void ChatDock::send()
 {
 	const QString text = input_->text().trimmed();
 	if (text.isEmpty())
 		return;
-	if (target_->currentData().toString() != "twitch")
+	const QString target = target_->currentData().toString();
+	const bool toTwitch = target == "twitch" || target == "all";
+	const bool toYouTube = target == "youtube" || target == "all";
+	if (target == "tiktok") {
+		note("Sending to TikTok comes next");
 		return;
-	if (!env_.twitch->loggedIn()) {
+	}
+	if (toTwitch && !env_.twitch->loggedIn() && target == "twitch") {
 		note("Log in to Twitch under Accounts to send messages");
+		return;
+	}
+	if (toYouTube && !env_.youtube->loggedIn() && target == "youtube") {
+		note("Log in to YouTube under Accounts to send messages");
 		return;
 	}
 	const QString replyTo = replyToId_;
 	replyToId_.clear();
 	input_->clear();
 	input_->setPlaceholderText("Send a message");
-	TwitchApi *api = env_.twitch;
-	std::thread([self = QPointer<ChatDock>(this), api, text, replyTo] {
-		const TwitchApi::Result r = api->sendMessage(text, replyTo);
-		if (!r.ok)
-			post(self, [self, r] { self->note("Twitch: " + r.error); });
-	}).detach();
+	TwitchApi *twitch = env_.twitch;
+	YouTubeApi *youtube = env_.youtube;
+	if (toTwitch && twitch->loggedIn())
+		std::thread([self = QPointer<ChatDock>(this), twitch, text, replyTo] {
+			const TwitchApi::Result r = twitch->sendMessage(text, replyTo);
+			if (!r.ok)
+				post(self, [self, r] { self->note("Twitch: " + r.error); });
+		}).detach();
+	if (toYouTube && youtube->loggedIn())
+		std::thread([self = QPointer<ChatDock>(this), youtube, text] {
+			const YouTubeApi::Result r = youtube->sendMessage(text);
+			if (!r.ok)
+				post(self, [self, r] { self->note("YouTube: " + r.error); });
+		}).detach();
 }
 
 void ChatDock::renderCounts()
@@ -430,12 +520,26 @@ void ChatDock::renderCounts()
 		return QString("<b style='color:%1'>%2</b> %3").arg(color(platform), tag(platform), show && n >= 0 ? QString::number(n) : "–");
 	};
 	int total = 0;
-	if (twitchViewers_ > 0)
-		total += twitchViewers_;
-	if (tiktokViewers_ > 0)
-		total += tiktokViewers_;
-	counts_->setText(part("twitch", twitchViewers_, twitchLive_) + " &nbsp;" + part("youtube", -1, false) + " &nbsp;" +
+	for (int n : {twitchLive_ ? twitchViewers_ : -1, youtubeViewers_, tiktokViewers_})
+		if (n > 0)
+			total += n;
+	counts_->setText(part("twitch", twitchViewers_, twitchLive_) + " &nbsp;" +
+			 part("youtube", youtubeViewers_, youtubeViewers_ >= 0) + " &nbsp;" +
 			 part("tiktok", tiktokViewers_, tiktokViewers_ >= 0) + QString(" &nbsp;<b>Σ</b> %1").arg(total));
+}
+
+void ChatDock::updateTargets()
+{
+	auto *m = qobject_cast<QStandardItemModel *>(target_->model());
+	if (!m)
+		return;
+	const bool tw = env_.twitch->loggedIn(), yt = env_.youtube->loggedIn();
+	m->item(0)->setEnabled(tw);
+	m->item(1)->setEnabled(yt);
+	m->item(2)->setEnabled(false); // TikTok sending: not yet
+	m->item(3)->setEnabled(tw && yt);
+	if (!m->item(target_->currentIndex())->isEnabled())
+		target_->setCurrentIndex(tw ? 0 : yt ? 1 : 0);
 }
 
 void ChatDock::renderAccount()
@@ -444,17 +548,92 @@ void ChatDock::renderAccount()
 	loginBtn_->setEnabled(!loginBusy_);
 	loginBtn_->setText(in ? "Log in again" : "Log in to Twitch");
 	logoutBtn_->setEnabled(in);
-	if (loginBusy_)
-		return;
-	if (env_.twitch->clientId().isEmpty())
-		accountLbl_->setText("To send and moderate, register a free app at "
-				     "<a href='https://dev.twitch.tv/console/apps/create'>dev.twitch.tv</a> "
-				     "(Category: Chat Bot, Client Type: Public, OAuth Redirect URL: https://localhost), "
-				     "then paste its Client ID above.");
-	else if (in)
-		accountLbl_->setText(QString("Twitch: logged in as <b>%1</b>").arg(env_.twitch->login().toHtmlEscaped()));
-	else
-		accountLbl_->setText("Twitch: not logged in");
+	if (!loginBusy_) {
+		if (env_.twitch->clientId().isEmpty())
+			accountLbl_->setText("To send and moderate on Twitch, register a free app at "
+					     "<a href='https://dev.twitch.tv/console/apps/create'>dev.twitch.tv</a> "
+					     "(Category: Chat Bot, Client Type: Public, OAuth Redirect URL: https://localhost), "
+					     "then paste its Client ID above.");
+		else if (in)
+			accountLbl_->setText(QString("Twitch: logged in as <b>%1</b>").arg(env_.twitch->login().toHtmlEscaped()));
+		else
+			accountLbl_->setText("Twitch: not logged in");
+	}
+
+	const bool yin = env_.youtube->loggedIn();
+	ytLoginBtn_->setEnabled(!ytLoginBusy_);
+	ytLoginBtn_->setText(yin ? "Log in again" : "Log in to YouTube");
+	ytLogoutBtn_->setEnabled(yin);
+	if (!ytLoginBusy_) {
+		if (env_.youtube->clientId().isEmpty() || env_.youtube->clientSecret().isEmpty())
+			ytLbl_->setText("To send and moderate on YouTube: in <a href='https://console.cloud.google.com/'>Google "
+					"Cloud Console</a>, enable the YouTube Data API v3, set up the OAuth consent screen, and "
+					"create an OAuth client of type <b>TVs and Limited Input devices</b>. Paste its ID and "
+					"secret above.");
+		else if (yin)
+			ytLbl_->setText(QString("YouTube: logged in%1")
+						.arg(env_.youtube->channelTitle().isEmpty()
+							     ? QString()
+							     : " as <b>" + env_.youtube->channelTitle().toHtmlEscaped() + "</b>"));
+		else
+			ytLbl_->setText("YouTube: not logged in");
+	}
+	updateTargets();
+}
+
+void ChatDock::youtubeLogin()
+{
+	env_.youtube->setClient(ytClientId_->text().trimmed(), ytSecret_->text().trimmed());
+	env_.saveYouTube();
+	ytLoginBusy_ = true;
+	renderAccount();
+	ytLbl_->setText("Asking Google for a login code…");
+	YouTubeApi *api = env_.youtube;
+	std::thread([self = QPointer<ChatDock>(this), api] {
+		const YouTubeApi::DeviceCode d = api->startLogin();
+		if (!d.error.isEmpty()) {
+			post(self, [self, d] {
+				self->ytLoginBusy_ = false;
+				self->renderAccount();
+				self->ytLbl_->setText("YouTube login failed: " + d.error.toHtmlEscaped());
+			});
+			return;
+		}
+		post(self, [self, d] {
+			self->ytLbl_->setText(QString("Your browser opened %1. Enter the code <b style='font-size:14px'>%2</b> "
+						      "and allow access with your YouTube channel's Google account.")
+						      .arg(d.verificationUrl.toHtmlEscaped(), d.userCode.toHtmlEscaped()));
+			QDesktopServices::openUrl(QUrl(d.verificationUrl));
+		});
+		int interval = d.interval;
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(d.expiresIn);
+		QString err, outcome;
+		while (std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::seconds(interval));
+			if (!self)
+				return;
+			const auto p = api->pollLogin(d.deviceCode, &interval, &err);
+			if (p == YouTubeApi::Poll::Pending)
+				continue;
+			outcome = p == YouTubeApi::Poll::Done      ? QString()
+				  : p == YouTubeApi::Poll::Denied  ? QString("You declined the login on Google")
+				  : p == YouTubeApi::Poll::Expired ? QString("The login code expired; try again")
+								   : "YouTube login failed: " + err;
+			break;
+		}
+		post(self, [self, outcome] {
+			self->ytLoginBusy_ = false;
+			self->env_.saveYouTube();
+			self->renderAccount();
+			if (!outcome.isEmpty())
+				self->ytLbl_->setText(outcome.toHtmlEscaped());
+			else
+				self->note("Logged in to YouTube" + (self->env_.youtube->channelTitle().isEmpty()
+									     ? QString()
+									     : " as " + self->env_.youtube->channelTitle()));
+			self->pollCounts();
+		});
+	}).detach();
 }
 
 void ChatDock::twitchLogin()
