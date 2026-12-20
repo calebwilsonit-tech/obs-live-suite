@@ -20,6 +20,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 class QTcpServer;
 class QTcpSocket;
@@ -50,6 +51,11 @@ public:
 	Goal goal();
 	// Runs on whatever thread counted the event; keep it short.
 	std::function<void(const Goal &)> onGoalChanged = [](const Goal &) {};
+
+	// Every event also goes to listeners (the chat dock), on whatever thread
+	// produced it. Thread-safe.
+	using Listener = std::function<void(const QJsonObject &)>;
+	void addListener(Listener l);
 
 	// Thread-safe.
 	void broadcast(const QJsonObject &event);
@@ -85,6 +91,7 @@ private:
 	Accounts acc_;
 
 	std::mutex mu_;
+	std::vector<Listener> listeners_;
 	std::deque<QJsonObject> recentChat_;
 	QJsonObject status_;
 

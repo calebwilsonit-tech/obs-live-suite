@@ -1,0 +1,548 @@
+#include "chatdock.hpp"
+
+#include <obs-module.h>
+
+#include <QApplication>
+#include <QClipboard>
+#include <QComboBox>
+#include <QCursor>
+#include <QDesktopServices>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
+#include <QPointer>
+#include <QPushButton>
+#include <QScrollBar>
+#include <QStandardItemModel>
+#include <QTextBrowser>
+#include <QTimer>
+#include <QUrl>
+#include <QVBoxLayout>
+
+#include <thread>
+
+namespace {
+
+const int MAX_MSGS = 300;
+
+QString color(const QString &platform)
+{
+	if (platform == "twitch")
+		return "#a970ff";
+	if (platform == "youtube")
+		return "#ff4e45";
+	if (platform == "tiktok")
+		return "#25f4ee";
+	return "#999999";
+}
+
+QString tag(const QString &platform)
+{
+	if (platform == "twitch")
+		return "TW";
+	if (platform == "youtube")
+		return "YT";
+	if (platform == "tiktok")
+		return "TT";
+	return "--";
+}
+
+template<typename W, typename F> void post(const QPointer<W> &w, F &&f)
+{
+	if (w)
+		QMetaObject::invokeMethod(w.data(), std::forward<F>(f), Qt::QueuedConnection);
+}
+
+} // namespace
+
+ChatDock::ChatDock(QWidget *parent, ChatDockEnv env) : QWidget(parent), env_(std::move(env))
+{
+	auto *root = new QVBoxLayout(this);
+	root->setContentsMargins(4, 4, 4, 4);
+	root->setSpacing(3);
+	setMinimumWidth(180);
+
+	auto *top = new QHBoxLayout;
+	counts_ = new QLabel;
+	counts_->setTextFormat(Qt::RichText);
+	counts_->setStyleSheet("font-size: 11px;");
+	auto *viewersBtn = new QPushButton("Viewers");
+	viewersBtn->setCheckable(true);
+	auto *accountsBtn = new QPushButton("Accounts");
+	accountsBtn->setCheckable(true);
+	top->addWidget(counts_, 1);
+	top->addWidget(viewersBtn);
+	top->addWidget(accountsBtn);
+	root->addLayout(top);
+
+	// Accounts: Twitch login for sending and moderating.
+	accountsBox_ = new QWidget;
+	auto *af = new QFormLayout(accountsBox_);
+	af->setContentsMargins(0, 0, 0, 0);
+	af->setVerticalSpacing(3);
+	clientId_ = new QLineEdit(env_.twitch->clientId());
+	clientId_->setPlaceholderText("from dev.twitch.tv/console/apps");
+	af->addRow("Twitch app Client ID", clientId_);
+	accountLbl_ = new QLabel;
+	accountLbl_->setWordWrap(true);
+	accountLbl_->setTextFormat(Qt::RichText);
+	accountLbl_->setOpenExternalLinks(true);
+	accountLbl_->setStyleSheet("font-size: 11px;");
+	af->addRow(accountLbl_);
+	auto *ab = new QHBoxLayout;
+	loginBtn_ = new QPushButton("Log in to Twitch");
+	logoutBtn_ = new QPushButton("Log out");
+	ab->addWidget(loginBtn_);
+	ab->addWidget(logoutBtn_);
+	af->addRow(ab);
+	auto *help = new QLabel("YouTube and TikTok: chat shows here now; replying and moderating there come next.");
+	help->setWordWrap(true);
+	help->setStyleSheet("font-size: 11px; color: gray;");
+	af->addRow(help);
+	accountsBox_->setVisible(false);
+	root->addWidget(accountsBox_);
+
+	// Viewers: Twitch chatters and TikTok viewers as they join.
+	viewersBox_ = new QWidget;
+	auto *vl = new QVBoxLayout(viewersBox_);
+	vl->setContentsMargins(0, 0, 0, 0);
+	viewersLbl_ = new QLabel;
+	viewersLbl_->setStyleSheet("font-size: 11px;");
+	viewers_ = new QListWidget;
+	viewers_->setMaximumHeight(160);
+	viewers_->setContextMenuPolicy(Qt::CustomContextMenu);
+	vl->addWidget(viewersLbl_);
+	vl->addWidget(viewers_);
+	viewersBox_->setVisible(false);
+	root->addWidget(viewersBox_);
+
+	feed_ = new QTextBrowser;
+	feed_->setOpenLinks(false);
+	feed_->setStyleSheet("QTextBrowser { font-size: 12px; }");
+	root->addWidget(feed_, 1);
+
+	auto *bottom = new QHBoxLayout;
+	target_ = new QComboBox;
+	target_->addItem("Twitch", "twitch");
+	target_->addItem("YouTube", "youtube");
+	target_->addItem("TikTok", "tiktok");
+	for (int i : {1, 2}) // not wired up yet
+		if (auto *m = qobject_cast<QStandardItemModel *>(target_->model()))
+			m->item(i)->setEnabled(false);
+	input_ = new QLineEdit;
+	input_->setPlaceholderText("Send a message");
+	auto *sendBtn = new QPushButton("Send");
+	bottom->addWidget(target_);
+	bottom->addWidget(input_, 1);
+	bottom->addWidget(sendBtn);
+	root->addLayout(bottom);
+
+	connect(viewersBtn, &QPushButton::toggled, this, [this](bool on) {
+		viewersBox_->setVisible(on);
+		if (on)
+			refreshViewers();
+	});
+	connect(accountsBtn, &QPushButton::toggled, this, [this](bool on) { accountsBox_->setVisible(on); });
+	connect(clientId_, &QLineEdit::editingFinished, this, [this] {
+		if (clientId_->text().trimmed() == env_.twitch->clientId())
+			return;
+		env_.twitch->setClientId(clientId_->text().trimmed());
+		env_.saveTwitch();
+		renderAccount();
+	});
+	connect(loginBtn_, &QPushButton::clicked, this, [this] { twitchLogin(); });
+	connect(logoutBtn_, &QPushButton::clicked, this, [this] {
+		std::thread([this, self = QPointer<ChatDock>(this)] {
+			env_.twitch->logout();
+			post(self, [self] {
+				self->env_.saveTwitch();
+				self->renderAccount();
+				self->note("Logged out of Twitch");
+			});
+		}).detach();
+	});
+	connect(input_, &QLineEdit::returnPressed, this, [this] { send(); });
+	connect(sendBtn, &QPushButton::clicked, this, [this] { send(); });
+	connect(feed_, &QTextBrowser::anchorClicked, this, [this](const QUrl &u) {
+		const int idx = u.path().toInt();
+		if (u.scheme() == "msg" && idx >= 0 && idx < int(msgs_.size()))
+			openMenu(msgs_[size_t(idx)]);
+	});
+	connect(viewers_, &QListWidget::customContextMenuRequested, this, [this](const QPoint &p) {
+		QListWidgetItem *it = viewers_->itemAt(p);
+		if (!it || it->data(Qt::UserRole + 1).toString() != "twitch")
+			return;
+		Msg m;
+		m.platform = "twitch";
+		m.user = it->text();
+		m.userId = it->data(Qt::UserRole).toString();
+		openMenu(m);
+	});
+
+	const QPointer<ChatDock> self(this);
+	env_.hud->addListener([self](const QJsonObject &ev) { post(self, [self, ev] { self->onEvent(ev); }); });
+
+	env_.twitch->setChannel(env_.twitchChannel());
+	countsTimer_ = new QTimer(this);
+	countsTimer_->setInterval(30000);
+	connect(countsTimer_, &QTimer::timeout, this, [this] { pollCounts(); });
+	countsTimer_->start();
+
+	// Twitch requires apps to validate tokens at startup and hourly.
+	validateTimer_ = new QTimer(this);
+	validateTimer_->setInterval(3600 * 1000);
+	auto validate = [this] {
+		if (!env_.twitch->loggedIn())
+			return;
+		std::thread([this, self = QPointer<ChatDock>(this)] {
+			QString err;
+			const bool ok = env_.twitch->validate(&err);
+			post(self, [self, ok, err] {
+				self->env_.saveTwitch();
+				self->renderAccount();
+				if (!ok)
+					self->note("Twitch login expired; log in again under Accounts");
+				else
+					self->pollCounts();
+			});
+		}).detach();
+	};
+	connect(validateTimer_, &QTimer::timeout, this, validate);
+	validateTimer_->start();
+	validate();
+
+	renderCounts();
+	renderAccount();
+}
+
+void ChatDock::note(const QString &text)
+{
+	Msg m;
+	m.system = true;
+	m.text = text;
+	addMsg(m);
+}
+
+void ChatDock::onEvent(const QJsonObject &ev)
+{
+	const QString kind = ev.value("kind").toString();
+	const QString platform = ev.value("platform").toString();
+	if (kind == "chat") {
+		Msg m;
+		m.platform = platform;
+		m.user = ev.value("user").toString();
+		m.login = ev.value("login").toString();
+		m.userId = ev.value("user_id").toString();
+		m.id = ev.value("id").toString();
+		m.text = ev.value("text").toString();
+		addMsg(m);
+	} else if (kind == "alert") {
+		Msg m;
+		m.platform = platform;
+		m.system = true;
+		m.text = ev.value("user").toString() + " " + ev.value("label").toString();
+		addMsg(m);
+	} else if (kind == "chat_delete") {
+		const QString id = ev.value("id").toString();
+		for (auto &m : msgs_)
+			if (m.platform == platform && m.id == id)
+				m.deleted = true;
+		rerender();
+	} else if (kind == "chat_clear_user") {
+		const QString uid = ev.value("user_id").toString();
+		for (auto &m : msgs_)
+			if (m.platform == platform && !uid.isEmpty() && m.userId == uid)
+				m.deleted = true;
+		rerender();
+	} else if (kind == "tiktok_stats") {
+		tiktokViewers_ = ev.value("viewers").toInt();
+		renderCounts();
+	} else if (kind == "viewer_join" && platform == "tiktok") {
+		tiktokJoins_.emplace_front(ev.value("user").toString(), ev.value("login").toString());
+		while (tiktokJoins_.size() > 100)
+			tiktokJoins_.pop_back();
+		if (viewersBox_->isVisible())
+			refreshViewers();
+	}
+}
+
+QString ChatDock::html(const Msg &m, int index) const
+{
+	const QString c = color(m.platform);
+	if (m.system)
+		return QString("<div style='color:#c9a227;margin:1px 0'>%1%2</div>")
+			.arg(m.platform.isEmpty() ? QString() : QString("<b style='color:%1'>%2</b> ").arg(c, tag(m.platform)))
+			.arg(m.text.toHtmlEscaped());
+	QString body = m.text.toHtmlEscaped();
+	if (m.deleted)
+		body = "<s style='color:gray'>" + body + "</s>";
+	return QString("<div style='margin:1px 0'><b style='color:%1'>%2</b> "
+		       "<a href='msg:%3' style='color:%1;text-decoration:none;font-weight:bold'>%4</a>: %5</div>")
+		.arg(c, tag(m.platform))
+		.arg(index)
+		.arg(m.user.toHtmlEscaped(), body);
+}
+
+void ChatDock::addMsg(const Msg &m)
+{
+	msgs_.push_back(m);
+	if (msgs_.size() > MAX_MSGS) {
+		msgs_.pop_front();
+		rerender(); // indexes in the links moved
+		return;
+	}
+	QScrollBar *sb = feed_->verticalScrollBar();
+	const bool atBottom = sb->value() >= sb->maximum() - 4;
+	feed_->append(html(m, int(msgs_.size()) - 1));
+	if (atBottom)
+		sb->setValue(sb->maximum());
+}
+
+void ChatDock::rerender()
+{
+	QScrollBar *sb = feed_->verticalScrollBar();
+	const bool atBottom = sb->value() >= sb->maximum() - 4;
+	const int keep = sb->value();
+	QString all;
+	for (int i = 0; i < int(msgs_.size()); ++i)
+		all += html(msgs_[size_t(i)], i);
+	feed_->setHtml(all);
+	sb->setValue(atBottom ? sb->maximum() : keep);
+}
+
+void ChatDock::pollCounts()
+{
+	if (viewersBox_->isVisible())
+		refreshViewers();
+	if (!env_.twitch->loggedIn())
+		return;
+	std::thread([this, self = QPointer<ChatDock>(this)] {
+		bool live = false;
+		const int n = env_.twitch->viewerCount(&live);
+		post(self, [self, n, live] {
+			self->twitchViewers_ = n;
+			self->twitchLive_ = live;
+			self->renderCounts();
+		});
+	}).detach();
+}
+
+void ChatDock::openMenu(const Msg &msg)
+{
+	const Msg m = msg; // the feed may change while the menu is open
+	const bool tw = m.platform == "twitch";
+	const bool canMod = tw && env_.twitch->loggedIn() && !m.userId.isEmpty();
+
+	QMenu menu(this);
+	auto *title = menu.addAction(QString("%1 (%2)").arg(m.user, tag(m.platform)));
+	title->setEnabled(false);
+	menu.addSeparator();
+	QAction *reply = menu.addAction("Reply");
+	reply->setEnabled(tw && env_.twitch->loggedIn());
+	QAction *del = menu.addAction("Delete message");
+	del->setEnabled(canMod && !m.id.isEmpty() && !m.deleted);
+	QMenu *to = menu.addMenu("Timeout");
+	to->setEnabled(canMod);
+	QAction *t1 = to->addAction("1 minute");
+	QAction *t10 = to->addAction("10 minutes");
+	QAction *t60 = to->addAction("1 hour");
+	QAction *t1d = to->addAction("1 day");
+	QAction *ban = menu.addAction("Ban");
+	ban->setEnabled(canMod);
+	QAction *unban = menu.addAction("Unban");
+	unban->setEnabled(canMod);
+	QAction *mod = menu.addAction("Make moderator");
+	mod->setEnabled(canMod);
+	menu.addSeparator();
+	QAction *copy = menu.addAction("Copy name");
+	if (!tw) {
+		auto *n = menu.addAction(m.platform == "youtube" ? "YouTube moderation: coming next"
+								 : "TikTok moderation: coming next");
+		n->setEnabled(false);
+	} else if (!env_.twitch->loggedIn()) {
+		auto *n = menu.addAction("Log in to Twitch under Accounts to moderate");
+		n->setEnabled(false);
+	}
+
+	QAction *a = menu.exec(QCursor::pos());
+	if (!a)
+		return;
+	const QString uid = m.userId, name = m.user, mid = m.id;
+	TwitchApi *api = env_.twitch;
+	if (a == reply) {
+		replyToId_ = mid;
+		target_->setCurrentIndex(0);
+		input_->setPlaceholderText("Reply to " + name);
+		input_->setFocus();
+	} else if (a == del) {
+		runTwitch("Deleted message from " + name, [api, mid] { return api->deleteMessage(mid); });
+	} else if (a == t1 || a == t10 || a == t60 || a == t1d) {
+		const int secs = a == t1 ? 60 : a == t10 ? 600 : a == t60 ? 3600 : 86400;
+		runTwitch(QString("Timed out %1 for %2").arg(name, a->text()), [api, uid, secs] { return api->ban(uid, secs, {}); });
+	} else if (a == ban) {
+		runTwitch("Banned " + name, [api, uid] { return api->ban(uid, 0, {}); });
+	} else if (a == unban) {
+		runTwitch("Unbanned " + name, [api, uid] { return api->unban(uid); });
+	} else if (a == mod) {
+		runTwitch("Made " + name + " a moderator", [api, uid] { return api->addModerator(uid); });
+	} else if (a == copy) {
+		QApplication::clipboard()->setText(m.login.isEmpty() ? name : m.login);
+	}
+}
+
+void ChatDock::runTwitch(const QString &what, std::function<TwitchApi::Result()> fn)
+{
+	std::thread([self = QPointer<ChatDock>(this), what, fn] {
+		const TwitchApi::Result r = fn();
+		post(self, [self, what, r] { self->note(r.ok ? what : "Twitch: " + r.error); });
+	}).detach();
+}
+
+void ChatDock::send()
+{
+	const QString text = input_->text().trimmed();
+	if (text.isEmpty())
+		return;
+	if (target_->currentData().toString() != "twitch")
+		return;
+	if (!env_.twitch->loggedIn()) {
+		note("Log in to Twitch under Accounts to send messages");
+		return;
+	}
+	const QString replyTo = replyToId_;
+	replyToId_.clear();
+	input_->clear();
+	input_->setPlaceholderText("Send a message");
+	TwitchApi *api = env_.twitch;
+	std::thread([self = QPointer<ChatDock>(this), api, text, replyTo] {
+		const TwitchApi::Result r = api->sendMessage(text, replyTo);
+		if (!r.ok)
+			post(self, [self, r] { self->note("Twitch: " + r.error); });
+	}).detach();
+}
+
+void ChatDock::renderCounts()
+{
+	auto part = [](const QString &platform, int n, bool show) {
+		return QString("<b style='color:%1'>%2</b> %3").arg(color(platform), tag(platform), show && n >= 0 ? QString::number(n) : "–");
+	};
+	int total = 0;
+	if (twitchViewers_ > 0)
+		total += twitchViewers_;
+	if (tiktokViewers_ > 0)
+		total += tiktokViewers_;
+	counts_->setText(part("twitch", twitchViewers_, twitchLive_) + " &nbsp;" + part("youtube", -1, false) + " &nbsp;" +
+			 part("tiktok", tiktokViewers_, tiktokViewers_ >= 0) + QString(" &nbsp;<b>Σ</b> %1").arg(total));
+}
+
+void ChatDock::renderAccount()
+{
+	const bool in = env_.twitch->loggedIn();
+	loginBtn_->setEnabled(!loginBusy_);
+	loginBtn_->setText(in ? "Log in again" : "Log in to Twitch");
+	logoutBtn_->setEnabled(in);
+	if (loginBusy_)
+		return;
+	if (env_.twitch->clientId().isEmpty())
+		accountLbl_->setText("To send and moderate, register a free app at "
+				     "<a href='https://dev.twitch.tv/console/apps/create'>dev.twitch.tv</a> "
+				     "(Category: Chat Bot, Client Type: Public, OAuth Redirect URL: https://localhost), "
+				     "then paste its Client ID above.");
+	else if (in)
+		accountLbl_->setText(QString("Twitch: logged in as <b>%1</b>").arg(env_.twitch->login().toHtmlEscaped()));
+	else
+		accountLbl_->setText("Twitch: not logged in");
+}
+
+void ChatDock::twitchLogin()
+{
+	env_.twitch->setClientId(clientId_->text().trimmed());
+	env_.twitch->setChannel(env_.twitchChannel());
+	env_.saveTwitch();
+	loginBusy_ = true;
+	renderAccount();
+	accountLbl_->setText("Asking Twitch for a login code…");
+	TwitchApi *api = env_.twitch;
+	std::thread([self = QPointer<ChatDock>(this), api] {
+		const TwitchApi::DeviceCode d = api->startLogin();
+		if (!d.error.isEmpty()) {
+			post(self, [self, d] {
+				self->loginBusy_ = false;
+				self->renderAccount();
+				self->accountLbl_->setText("Twitch login failed: " + d.error.toHtmlEscaped());
+			});
+			return;
+		}
+		post(self, [self, d] {
+			self->accountLbl_->setText(QString("Your browser opened twitch.tv/activate. Check that the code there is "
+							   "<b style='font-size:14px'>%1</b>, then click Authorize.")
+							   .arg(d.userCode.toHtmlEscaped()));
+			QDesktopServices::openUrl(QUrl(d.verificationUri));
+		});
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(d.expiresIn);
+		QString err, outcome;
+		while (std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::seconds(d.interval));
+			if (!self)
+				return;
+			const auto p = api->pollLogin(d.deviceCode, &err);
+			if (p == TwitchApi::Poll::Pending)
+				continue;
+			outcome = p == TwitchApi::Poll::Done      ? QString()
+				  : p == TwitchApi::Poll::Denied  ? QString("You declined the login on Twitch")
+				  : p == TwitchApi::Poll::Expired ? QString("The login code expired; try again")
+								  : "Twitch login failed: " + err;
+			break;
+		}
+		post(self, [self, outcome] {
+			self->loginBusy_ = false;
+			self->env_.saveTwitch();
+			self->renderAccount();
+			if (!outcome.isEmpty())
+				self->accountLbl_->setText(outcome.toHtmlEscaped());
+			else
+				self->note("Logged in to Twitch as " + self->env_.twitch->login());
+			self->pollCounts();
+		});
+	}).detach();
+}
+
+void ChatDock::refreshViewers()
+{
+	auto fill = [this](const QList<TwitchApi::Chatter> &tw, int twTotal, const QString &err) {
+		viewers_->clear();
+		for (const auto &c : tw) {
+			auto *it = new QListWidgetItem(c.name.isEmpty() ? c.login : c.name);
+			it->setForeground(QColor(color("twitch")));
+			it->setData(Qt::UserRole, c.id);
+			it->setData(Qt::UserRole + 1, "twitch");
+			viewers_->addItem(it);
+		}
+		for (const auto &[name, login] : tiktokJoins_) {
+			auto *it = new QListWidgetItem(name);
+			it->setForeground(QColor(color("tiktok")));
+			it->setToolTip(login.isEmpty() ? QString() : "@" + login);
+			it->setData(Qt::UserRole + 1, "tiktok");
+			viewers_->addItem(it);
+		}
+		QString t = QString("Twitch chatters: %1").arg(twTotal >= 0 ? QString::number(twTotal) : QString("log in to see"));
+		if (!err.isEmpty())
+			t += " (" + err + ")";
+		t += QString(" · TikTok joined: %1 · YouTube doesn't share names").arg(tiktokJoins_.size());
+		viewersLbl_->setText(t);
+	};
+	if (!env_.twitch->loggedIn()) {
+		fill({}, -1, {});
+		return;
+	}
+	TwitchApi *api = env_.twitch;
+	std::thread([self = QPointer<ChatDock>(this), api, fill] {
+		int total = 0;
+		QString err;
+		const auto list = api->chatters(&total, &err);
+		post(self, [fill, list, total, err] { fill(list, total, err); });
+	}).detach();
+}

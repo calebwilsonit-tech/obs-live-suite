@@ -318,9 +318,22 @@ void Hud::countForGoal(const QJsonObject &event)
 		broadcast(ev);
 }
 
+void Hud::addListener(Listener l)
+{
+	std::lock_guard lk(mu_);
+	listeners_.push_back(std::move(l));
+}
+
 void Hud::broadcast(const QJsonObject &event)
 {
 	countForGoal(event);
+	std::vector<Listener> ls;
+	{
+		std::lock_guard lk(mu_);
+		ls = listeners_;
+	}
+	for (const auto &l : ls)
+		l(event);
 	if (event.value("kind").toString() == "chat") {
 		std::lock_guard lk(mu_);
 		recentChat_.push_back(event);
@@ -528,11 +541,30 @@ void Hud::twitchLine(const QString &raw)
 		twitchJoined_ = true;
 		setStatus("twitch", "CONNECTED (#" + acc_.twitch.toLower() + ")", true);
 		hlog("twitch: joined #" + acc_.twitch.toLower());
+	} else if (cmd == "CLEARMSG") {
+		// A moderator deleted one message.
+		broadcast({{"kind", "chat_delete"}, {"platform", "twitch"}, {"id", tags.value("target-msg-id")}});
+	} else if (cmd == "CLEARCHAT") {
+		// Timeout/ban of one user (trailing = login), or the whole chat cleared.
+		if (trailing.isEmpty())
+			broadcast({{"kind", "chat_clear"}, {"platform", "twitch"}});
+		else
+			broadcast({{"kind", "chat_clear_user"},
+				   {"platform", "twitch"},
+				   {"user_id", tags.value("target-user-id")},
+				   {"login", trailing}});
 	} else if (cmd == "PRIVMSG") {
 		QString text = trailing;
 		if (text.startsWith("\x01" "ACTION ") && text.endsWith('\x01'))
 			text = text.mid(8, text.size() - 9);
-		broadcast({{"kind", "chat"}, {"platform", "twitch"}, {"user", user}, {"text", text}});
+		broadcast({{"kind", "chat"},
+			   {"platform", "twitch"},
+			   {"user", user},
+			   {"text", text},
+			   {"id", tags.value("id")},
+			   {"user_id", tags.value("user-id")},
+			   {"login", prefix.section('!', 0, 0)},
+			   {"mod", tags.value("mod") == "1" || tags.value("badges").contains("broadcaster")}});
 		const int bits = tags.value("bits").toInt();
 		if (bits > 0)
 			broadcast({{"kind", "alert"},
@@ -669,7 +701,9 @@ void Hud::youtubePoll()
 				events.append({{"kind", "chat"},
 					       {"platform", "youtube"},
 					       {"user", ytAuthor(m)},
-					       {"text", youtubeText(m.value("message").toObject())}});
+					       {"text", youtubeText(m.value("message").toObject())},
+					       {"id", m.value("id").toString()},
+					       {"user_id", m.value("authorExternalChannelId").toString()}});
 			} else if (item.contains("liveChatPaidMessageRenderer")) {
 				const QJsonObject m = item.value("liveChatPaidMessageRenderer").toObject();
 				const QString amount = m.value("purchaseAmountText").toObject().value("simpleText").toString();
@@ -789,10 +823,22 @@ void Hud::tiktokRun(QString roomId)
 						continue; // skip the backlog on the first fetch
 					if (method == "WebcastChatMessage") {
 						const Fields c(payload);
+						const Fields u(c.buf.value(2));
 						broadcast({{"kind", "chat"},
 							   {"platform", "tiktok"},
 							   {"user", tiktokUser(c.buf.value(2))},
-							   {"text", c.str(3)}});
+							   {"text", c.str(3)},
+							   {"id", QString::number(m.n(3))},
+							   {"user_id", QString::number(u.n(1))},
+							   {"login", u.str(38)}});
+					} else if (method == "WebcastMemberMessage") {
+						const Fields mm(payload);
+						const Fields u(mm.buf.value(2));
+						broadcast({{"kind", "viewer_join"},
+							   {"platform", "tiktok"},
+							   {"user", tiktokUser(mm.buf.value(2))},
+							   {"user_id", QString::number(u.n(1))},
+							   {"login", u.str(38)}});
 					} else if (method == "WebcastGiftMessage") {
 						const Fields gm(payload);
 						const Fields gift(gm.buf.value(15));
