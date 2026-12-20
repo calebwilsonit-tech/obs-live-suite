@@ -82,7 +82,7 @@ jobs:
           $root = (Get-Location).Path
           cmake -S . -B build -G "Ninja" `
             -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_PREFIX_PATH="$root/deps-qt6" `
+            -DCMAKE_PREFIX_PATH="$root/deps-qt6;$root/deps" `
             -DOBS_INCLUDE_DIR="$root/obs-src" `
             -DOBS_LIB_DIR="$root/obs-lib" `
             -DDEPS_DIR="$root/deps"

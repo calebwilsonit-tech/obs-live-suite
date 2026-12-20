@@ -25,6 +25,7 @@ target_include_directories(obs-live-suite PRIVATE
 )
 
 if(WIN32)
+    find_package(CURL REQUIRED)
     set(OBS_INCLUDE_DIR "" CACHE PATH "Path to OBS libobs + frontend/api headers")
     set(OBS_LIB_DIR "" CACHE PATH "Path to obs.lib and obs-frontend-api.lib")
     set(DEPS_DIR "" CACHE PATH "Path to obs-deps windows x64")
@@ -42,12 +43,11 @@ if(WIN32)
     target_compile_definitions(obs-live-suite PRIVATE
         _CRT_SECURE_NO_WARNINGS
         NOMINMAX
-        CURL_STATICLIB=0
     )
     target_link_libraries(obs-live-suite PRIVATE
         obs
         obs-frontend-api
-        libcurl
+        CURL::libcurl
         Qt6::Widgets
         Qt6::Network
     )
