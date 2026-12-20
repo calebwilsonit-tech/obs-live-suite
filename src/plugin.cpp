@@ -186,108 +186,112 @@ class TikTokDock : public QWidget {
 public:
 	explicit TikTokDock(QWidget *parent) : QWidget(parent)
 	{
+		// Compact by default: title, Go LIVE and one status line. Account,
+		// goal and overlay settings fold out under the gear.
 		auto *root = new QVBoxLayout(this);
+		root->setContentsMargins(4, 4, 4, 4);
+		root->setSpacing(3);
+		setMinimumWidth(160);
 
-		auto *acct = new QGroupBox("TikTok account");
-		auto *al = new QVBoxLayout(acct);
+		auto *top = new QHBoxLayout;
+		top->setSpacing(3);
+		title_ = new QLineEdit(g->settings.value("title").toString());
+		title_->setPlaceholderText("LIVE title");
+		goBtn_ = new QPushButton("Go LIVE");
+		gearBtn_ = new QPushButton(QString::fromUtf8("\u2699"));
+		gearBtn_->setCheckable(true);
+		gearBtn_->setFixedWidth(28);
+		gearBtn_->setToolTip("Account, goal and overlays");
+		top->addWidget(title_, 1);
+		top->addWidget(goBtn_);
+		top->addWidget(gearBtn_);
+		root->addLayout(top);
+
+		stateLbl_ = new QLabel;
+		stateLbl_->setStyleSheet("font-size: 11px;");
+		stateLbl_->setWordWrap(true);
+		root->addWidget(stateLbl_);
+
+		settingsBox_ = new QWidget;
+		auto *sf = new QFormLayout(settingsBox_);
+		sf->setContentsMargins(0, 2, 0, 0);
+		sf->setVerticalSpacing(3);
+		sf->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
 		accountLbl_ = new QLabel("Not logged in");
 		accountLbl_->setWordWrap(true);
 		accessLbl_ = new QLabel;
 		accessLbl_->setWordWrap(true);
+		accessLbl_->setStyleSheet("font-size: 11px; color: gray;");
+		sf->addRow(accountLbl_);
+		sf->addRow(accessLbl_);
 		auto *ab = new QHBoxLayout;
 		loginBtn_ = new QPushButton("Log in");
-		logoutBtn_ = new QPushButton("Log out");
 		refreshBtn_ = new QPushButton("Refresh");
+		logoutBtn_ = new QPushButton("Log out");
 		ab->addWidget(loginBtn_);
 		ab->addWidget(refreshBtn_);
 		ab->addWidget(logoutBtn_);
-		al->addWidget(accountLbl_);
-		al->addWidget(accessLbl_);
-		al->addLayout(ab);
-		root->addWidget(acct);
+		sf->addRow(ab);
 
-		auto *live = new QGroupBox("Go LIVE");
-		auto *form = new QFormLayout(live);
-		title_ = new QLineEdit;
-		title_->setPlaceholderText("LIVE title");
-		title_->setText(g->settings.value("title").toString());
 		topic_ = new QComboBox;
 		topic_->addItem("No topic", QString());
-		vertical_ = new QCheckBox("Portrait (vertical) LIVE");
+		vertical_ = new QCheckBox("Portrait LIVE");
 		vertical_->setChecked(g->settings.value("vertical").toBool(true));
-		form->addRow("Title", title_);
-		form->addRow("Topic", topic_);
-		form->addRow(vertical_);
-		goBtn_ = new QPushButton("Go LIVE");
-		goBtn_->setMinimumHeight(34);
-		stateLbl_ = new QLabel;
-		stateLbl_->setWordWrap(true);
-		form->addRow(goBtn_);
-		form->addRow(stateLbl_);
-		auto *hint = new QLabel("Streams the Vertical Canvas to TikTok. Pick a scene on the Vertical Canvas first. "
-					"Twitch and YouTube on the main output are not touched.");
-		hint->setWordWrap(true);
-		hint->setStyleSheet("color: gray; font-size: 11px;");
-		form->addRow(hint);
-		root->addWidget(live);
+		sf->addRow("Topic", topic_);
+		sf->addRow(vertical_);
 
-		auto *hudBox = new QGroupBox("Chat & alerts overlays");
-		auto *hf = new QFormLayout(hudBox);
+		const Hud::Goal startGoal = g->hud->goal();
+		goal_ = new QSpinBox;
+		goal_->setRange(1, 1000000);
+		goal_->setValue(startGoal.max);
+		goal_->setToolTip("Follows and subs from every platform count toward it automatically");
+		goalCounts_ = new QComboBox;
+		goalCounts_->addItem("Follows + subs", "follows+subs");
+		goalCounts_->addItem("Follows", "follows");
+		goalCounts_->addItem("Subs", "subs");
+		goalCounts_->setCurrentIndex(std::max(0, goalCounts_->findData(startGoal.counts)));
+		auto *gr = new QHBoxLayout;
+		gr->addWidget(goal_, 1);
+		gr->addWidget(goalCounts_, 1);
+		sf->addRow("Goal", gr);
+		auto *gr2 = new QHBoxLayout;
+		goalNow_ = new QLabel;
+		goalNow_->setStyleSheet("font-size: 11px;");
+		auto *goalReset = new QPushButton("Reset count");
+		gr2->addWidget(goalNow_, 1);
+		gr2->addWidget(goalReset);
+		sf->addRow(gr2);
+
 		twitch_ = new QLineEdit(g->settings.value("twitch").toString());
 		youtube_ = new QLineEdit(g->settings.value("youtube").toString());
 		youtube_->setPlaceholderText("@handle");
-		goal_ = new QSpinBox;
-		goal_->setRange(1, 100000);
-		goal_->setValue(g->hud->goal().max);
-		goal_->setToolTip("Follows and subs from every platform count toward it automatically");
-		connect(goal_, &QSpinBox::valueChanged, this, [](int v) {
-			Hud::Goal goal = g->hud->goal();
-			goal.max = v;
-			g->hud->setGoal(goal);
-			saveGoal(goal);
-		});
-		hf->addRow("Twitch channel", twitch_);
-		hf->addRow("YouTube", youtube_);
-		hf->addRow("Goal", goal_);
+		sf->addRow("Twitch", twitch_);
+		sf->addRow("YouTube", youtube_);
 		auto *hb = new QHBoxLayout;
-		auto *applyHud = new QPushButton("Apply");
+		auto *applyHud = new QPushButton("Apply chat");
 		auto *addOverlay = new QPushButton("Add TikTok overlay");
-		addOverlay->setToolTip("Adds viewers, likes, follower goal and top gifter to the vertical TikTok scenes");
+		addOverlay->setToolTip("Adds viewers, likes, goal and top gifter to the vertical TikTok scenes");
 		hb->addWidget(applyHud);
 		hb->addWidget(addOverlay);
-		hf->addRow(hb);
+		sf->addRow(hb);
 		const int port = g->hud ? g->hud->port() : 0;
 		hudLbl_ = new QLabel(port ? QString("Overlays: <a href='http://127.0.0.1:%1/'>127.0.0.1:%1</a>").arg(port)
-					  : QString("HUD server is not running (port in use?)"));
+					  : QString("Overlay server is not running (port in use?)"));
 		hudLbl_->setOpenExternalLinks(true);
 		hudLbl_->setWordWrap(true);
-		hf->addRow(hudLbl_);
-		root->addWidget(hudBox);
-		connect(applyHud, &QPushButton::clicked, this, [this] {
-			g->settings["twitch"] = twitch_->text().trimmed();
-			g->settings["youtube"] = youtube_->text().trimmed();
-			g->settings["followGoal"] = goal_->value();
-			writeJson(configPath("settings.json"), g->settings);
-			const int p = g->hud->port() ? g->hud->port() : g->settings.value("hudPort").toInt(4457);
-			g->hud->stop();
-			g->hud->start(p, hudAccounts());
-			addLog("chat & alerts settings applied");
-		});
-		connect(addOverlay, &QPushButton::clicked, this, [this] {
-			g->settings["followGoal"] = goal_->value();
-			writeJson(configPath("settings.json"), g->settings);
-			const QString r = addTikTokOverlay();
-			addLog(r);
-			hudLbl_->setText(hudLbl_->text().section("<br>", 0, 0) + "<br>" + r.toHtmlEscaped());
-		});
-
+		hudLbl_->setStyleSheet("font-size: 11px;");
+		sf->addRow(hudLbl_);
 		auto *lb = new QHBoxLayout;
 		auto *logToggle = new QPushButton("Show log");
 		logToggle->setCheckable(true);
 		auto *copyLog = new QPushButton("Copy log");
 		lb->addWidget(logToggle);
 		lb->addWidget(copyLog);
-		root->addLayout(lb);
+		sf->addRow(lb);
+		settingsBox_->setVisible(false);
+		root->addWidget(settingsBox_);
+
 		log_ = new QPlainTextEdit;
 		log_->setReadOnly(true);
 		log_->setMaximumBlockCount(500);
@@ -295,12 +299,42 @@ public:
 		root->addWidget(log_, 1);
 		root->addStretch();
 
+		connect(gearBtn_, &QPushButton::toggled, this, [this](bool on) { settingsBox_->setVisible(on); });
 		connect(logToggle, &QPushButton::toggled, this, [this, logToggle](bool on) {
 			log_->setVisible(on);
 			logToggle->setText(on ? "Hide log" : "Show log");
 		});
 		connect(copyLog, &QPushButton::clicked, this,
 			[this] { QApplication::clipboard()->setText(log_->toPlainText()); });
+
+		auto applyGoal = [this](bool reset) {
+			Hud::Goal goal = g->hud->goal();
+			goal.max = goal_->value();
+			goal.counts = goalCounts_->currentData().toString();
+			if (reset)
+				goal.cur = 0;
+			g->hud->setGoal(goal);
+			saveGoal(goal);
+			render();
+		};
+		connect(goal_, &QSpinBox::valueChanged, this, [applyGoal] { applyGoal(false); });
+		connect(goalCounts_, &QComboBox::currentIndexChanged, this, [applyGoal] { applyGoal(false); });
+		connect(goalReset, &QPushButton::clicked, this, [applyGoal] { applyGoal(true); });
+
+		connect(applyHud, &QPushButton::clicked, this, [this] {
+			g->settings["twitch"] = twitch_->text().trimmed();
+			g->settings["youtube"] = youtube_->text().trimmed();
+			writeJson(configPath("settings.json"), g->settings);
+			const int p = g->hud->port() ? g->hud->port() : g->settings.value("hudPort").toInt(4457);
+			g->hud->stop();
+			g->hud->start(p, hudAccounts());
+			addLog("chat settings applied");
+		});
+		connect(addOverlay, &QPushButton::clicked, this, [this] {
+			const QString r = addTikTokOverlay();
+			addLog(r);
+			hudLbl_->setText(hudLbl_->text().section("<br>", 0, 0) + "<br>" + r.toHtmlEscaped());
+		});
 		connect(loginBtn_, &QPushButton::clicked, this, [this] { login(); });
 		connect(logoutBtn_, &QPushButton::clicked, this, [this] { logout(); });
 		connect(refreshBtn_, &QPushButton::clicked, this, [this] { refresh(); });
@@ -408,6 +442,10 @@ private:
 			break;
 		}
 		stateLbl_->setText(text);
+		if (g->hud) {
+			const Hud::Goal goal = g->hud->goal();
+			goalNow_->setText(QString("Now %1 / %2").arg(goal.cur).arg(goal.max));
+		}
 		if (g->hud)
 			g->hud->setTikTokRoom(s.state == S::Live ? s.room.pingRoomId : QString(), s.room.ownerHandle);
 	}
@@ -558,6 +596,10 @@ private:
 	QCheckBox *vertical_;
 	QLineEdit *twitch_, *youtube_;
 	QSpinBox *goal_;
+	QComboBox *goalCounts_;
+	QLabel *goalNow_;
+	QPushButton *gearBtn_;
+	QWidget *settingsBox_;
 	QLabel *hudLbl_;
 	QPlainTextEdit *log_;
 	QTimer *ticker_;
