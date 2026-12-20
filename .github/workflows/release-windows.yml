@@ -80,12 +80,13 @@ jobs:
         shell: pwsh
         run: |
           $root = (Get-Location).Path
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+          cmake -S . -B build -G "Ninja" `
+            -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_PREFIX_PATH="$root/deps-qt6" `
             -DOBS_INCLUDE_DIR="$root/obs-src" `
             -DOBS_LIB_DIR="$root/obs-lib" `
             -DDEPS_DIR="$root/deps"
-          cmake --build build --config Release
+          cmake --build build
 
       - name: Package Windows Plugin + Electron TikTok Login Helper
         shell: pwsh
@@ -93,7 +94,7 @@ jobs:
           $pkg = "dist/obs-live-suite"
           New-Item -ItemType Directory -Force -Path "$pkg/bin/64bit", "$pkg/data/overlays", "$pkg/data/locale", "$pkg/data/login-helper" | Out-Null
 
-          Copy-Item "build/Release/obs-live-suite.dll" "$pkg/bin/64bit/obs-live-suite.dll"
+          Copy-Item "build/obs-live-suite.dll" "$pkg/bin/64bit/obs-live-suite.dll"
           Copy-Item "data/locale/en-US.ini" "$pkg/data/locale/"
           Copy-Item "data/overlays/*.html" "$pkg/data/overlays/"
 
