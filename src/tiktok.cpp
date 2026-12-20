@@ -410,6 +410,18 @@ int Api::ping(int status, const Room &room)
 	return body.value("status_code").toInt();
 }
 
+void Api::sendChat(const QString &roomId, const QString &text)
+{
+	const Params form = {{"room_id", roomId}, {"content", text}};
+	const QJsonObject body = request("POST", "/webcast/room/chat/", {{"room_id", roomId}}, &form);
+	const int code = body.value("status_code").toInt();
+	if (code != 0) {
+		ApiError e(QString("%1 (status_code %2)").arg(apiMessage(body)).arg(code).toStdString());
+		e.statusCode = code;
+		throw e;
+	}
+}
+
 QString apiMessage(const QJsonObject &body)
 {
 	const QJsonObject d = body.value("data").toObject();

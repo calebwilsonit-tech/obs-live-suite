@@ -795,7 +795,10 @@ void Hud::setTikTokRoom(const QString &roomId, const QString &handle)
 	ttStop_ = true;
 	if (ttThread_.joinable())
 		ttThread_.join();
-	ttRoom_ = roomId;
+	{
+		std::lock_guard lk(mu_);
+		ttRoom_ = roomId;
+	}
 	if (roomId.isEmpty()) {
 		setStatus("tiktok", "WAITING FOR LIVE", false);
 		return;

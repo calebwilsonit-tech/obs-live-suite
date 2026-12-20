@@ -79,6 +79,9 @@ public:
 	QJsonObject studioPermission();
 	Room createRoom(const QString &title, const QString &topicId, bool vertical);
 	int ping(int status, const Room &room);
+	// Posts a comment in a LIVE room as the logged-in account. Throws
+	// ApiError (with statusCode) when TikTok refuses it.
+	void sendChat(const QString &roomId, const QString &text);
 };
 
 void setQuietThisThread(bool quiet);

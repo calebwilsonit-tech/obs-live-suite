@@ -656,6 +656,7 @@ bool obs_module_load(void)
 	g->youtube.load(readJson(configPath("youtube-auth.json")));
 	env.youtube = &g->youtube;
 	env.saveYouTube = [] { writeJson(configPath("youtube-auth.json"), g->youtube.save(), true); };
+	env.tiktok = &g->api;
 	obs_frontend_add_dock_by_id("obs-live-suite-chat", "Live Chat", new ChatDock(main, env));
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 	blog(LOG_INFO, "[obs-live-suite] loaded");

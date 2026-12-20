@@ -228,6 +228,18 @@ ChatDock::ChatDock(QWidget *parent, ChatDockEnv env) : QWidget(parent), env_(std
 	connect(countsTimer_, &QTimer::timeout, this, [this] { pollCounts(); });
 	countsTimer_->start();
 
+	// The TikTok target follows the TikTok dock: enabled while it is LIVE.
+	auto *ttTimer = new QTimer(this);
+	ttTimer->setInterval(2000);
+	connect(ttTimer, &QTimer::timeout, this, [this] {
+		const QString room = env_.hud->tiktokRoom();
+		if (room != lastTtRoom_) {
+			lastTtRoom_ = room;
+			updateTargets();
+		}
+	});
+	ttTimer->start();
+
 	// Twitch requires apps to validate tokens at startup and hourly.
 	validateTimer_ = new QTimer(this);
 	validateTimer_->setInterval(3600 * 1000);
@@ -391,8 +403,9 @@ void ChatDock::openMenu(const Msg &msg)
 	auto *title = menu.addAction(QString("%1 (%2)").arg(m.user, tag(m.platform)));
 	title->setEnabled(false);
 	menu.addSeparator();
+	const bool tk = m.platform == "tiktok";
 	QAction *reply = menu.addAction("Reply");
-	reply->setEnabled((tw && twIn) || (yt && ytIn));
+	reply->setEnabled((tw && twIn) || (yt && ytIn) || (tk && tiktokReady()));
 	QAction *del = menu.addAction("Delete message");
 	del->setEnabled(canMod && !m.deleted && (tw ? !m.id.isEmpty() : !m.text.isEmpty()));
 	QMenu *to = menu.addMenu("Timeout");
@@ -434,7 +447,7 @@ void ChatDock::openMenu(const Msg &msg)
 	if (a == reply) {
 		replyToId_ = tw ? mid : QString();
 		target_->setCurrentIndex(target_->findData(m.platform));
-		input_->setText(yt ? "@" + name + " " : QString());
+		input_->setText(yt ? "@" + name + " " : tk ? "@" + (m.login.isEmpty() ? name : m.login) + " " : QString());
 		input_->setPlaceholderText("Reply to " + name);
 		input_->setFocus();
 	} else if (a == del) {
@@ -482,8 +495,10 @@ void ChatDock::send()
 	const QString target = target_->currentData().toString();
 	const bool toTwitch = target == "twitch" || target == "all";
 	const bool toYouTube = target == "youtube" || target == "all";
-	if (target == "tiktok") {
-		note("Sending to TikTok comes next");
+	const bool toTikTok = target == "tiktok" || target == "all";
+	if (target == "tiktok" && !tiktokReady()) {
+		note(env_.tiktok->hasSession() ? "TikTok: go LIVE from the TikTok LIVE dock to send messages"
+					       : "TikTok: log in from the TikTok LIVE dock to send messages");
 		return;
 	}
 	if (toTwitch && !env_.twitch->loggedIn() && target == "twitch") {
@@ -506,6 +521,18 @@ void ChatDock::send()
 			if (!r.ok)
 				post(self, [self, r] { self->note("Twitch: " + r.error); });
 		}).detach();
+	if (toTikTok && tiktokReady()) {
+		tt::Api *tiktok = env_.tiktok;
+		const QString room = env_.hud->tiktokRoom();
+		std::thread([self = QPointer<ChatDock>(this), tiktok, room, text] {
+			try {
+				tiktok->sendChat(room, text);
+			} catch (const std::exception &e) {
+				const QString err = e.what();
+				post(self, [self, err] { self->note("TikTok: " + err); });
+			}
+		}).detach();
+	}
 	if (toYouTube && youtube->loggedIn())
 		std::thread([self = QPointer<ChatDock>(this), youtube, text] {
 			const YouTubeApi::Result r = youtube->sendMessage(text);
@@ -533,13 +560,18 @@ void ChatDock::updateTargets()
 	auto *m = qobject_cast<QStandardItemModel *>(target_->model());
 	if (!m)
 		return;
-	const bool tw = env_.twitch->loggedIn(), yt = env_.youtube->loggedIn();
+	const bool tw = env_.twitch->loggedIn(), yt = env_.youtube->loggedIn(), tk = tiktokReady();
 	m->item(0)->setEnabled(tw);
 	m->item(1)->setEnabled(yt);
-	m->item(2)->setEnabled(false); // TikTok sending: not yet
-	m->item(3)->setEnabled(tw && yt);
+	m->item(2)->setEnabled(tk);
+	m->item(3)->setEnabled(int(tw) + int(yt) + int(tk) >= 2);
 	if (!m->item(target_->currentIndex())->isEnabled())
-		target_->setCurrentIndex(tw ? 0 : yt ? 1 : 0);
+		target_->setCurrentIndex(tw ? 0 : yt ? 1 : tk ? 2 : 0);
+}
+
+bool ChatDock::tiktokReady() const
+{
+	return env_.tiktok && env_.tiktok->hasSession() && !env_.hud->tiktokRoom().isEmpty();
 }
 
 void ChatDock::renderAccount()
