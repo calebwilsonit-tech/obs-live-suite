@@ -59,7 +59,11 @@ size_t onHeader(char *ptr, size_t size, size_t n, void *ud)
 {
 	std::string line(ptr, size * n);
 	const std::string key = "x-tt-logid:";
+#ifdef _WIN32
+	if (line.size() > key.size() && _strnicmp(line.c_str(), key.c_str(), key.size()) == 0) {
+#else
 	if (line.size() > key.size() && strncasecmp(line.c_str(), key.c_str(), key.size()) == 0) {
+#endif
 		std::string v = line.substr(key.size());
 		while (!v.empty() && (v.front() == ' '))
 			v.erase(v.begin());
